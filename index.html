@@ -807,6 +807,36 @@ dialog#settings::backdrop { background: var(--backdrop); }
 .topbar button.quiet:hover:not(:disabled) { background: var(--control-hover); border-color: transparent; }
 .topbar .pill { min-height: var(--h-control); font-size: 12px; }
 /* ===== END SETTINGS SHELL ===== */
+
+/* ===== APP DIALOG（alert / confirm / prompt の代わり。shared/js/AppDialog.js） ===== */
+dialog.app-dlg {
+  width: min(420px, 100vw - 32px); max-width: none; padding: 0; margin: auto;
+  border: none; border-radius: var(--radius-l, 12px); background: var(--surface); color: var(--ink);
+  box-shadow: var(--shadow-high, 0 0 0 1px var(--line-strong));
+  font: inherit; font-size: 14px;
+}
+dialog.app-dlg::backdrop { background: var(--backdrop, rgba(0, 0, 0, .5)); }
+.app-dlg-body { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 20px 20px 16px; }
+.app-dlg-title { margin: 0; font-size: 16px; font-weight: 700; }
+.app-dlg-msg { margin: 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60dvh; overflow-y: auto; }
+.app-dlg-input {
+  box-sizing: border-box; width: 100%; height: var(--h-control, 32px); padding: 0 10px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-s, 10px); background: var(--surface-2); color: var(--ink); font: inherit;
+}
+.app-dlg-input:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.app-dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.app-dlg-btn {
+  min-width: 88px; height: var(--h-control, 32px); padding: 0 14px;
+  border: none; border-radius: var(--radius-s, 10px); background: var(--control); color: var(--ink);
+  font: inherit; font-size: 13px; cursor: pointer;
+}
+.app-dlg-btn:hover { background: var(--control-hover); }
+.app-dlg-btn:active { scale: .98; }
+.app-dlg-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.app-dlg-btn.is-ok { background: var(--primary); color: var(--on-primary); font-weight: 600; }
+.app-dlg-btn.is-ok:hover { background: var(--primary-hover, var(--primary)); }
+.app-dlg-btn.is-danger { background: var(--danger-fill, var(--danger)); color: var(--on-danger); font-weight: 600; }
+.app-dlg-btn.is-danger:hover { background: var(--danger-fill-hover, var(--danger-fill, var(--danger))); }
 </style>
 </head>
 <body>
@@ -2692,6 +2722,7 @@ Output ONLY one JSON object, with no explanation and no markdown. Write every va
     llmEmptyReply: "\n文章AIの返事が空でした。モデルが読み込まれているか確認してください。",
     vramFreed: "文章AIの作業の間、画像生成のモデルをVRAMから外しました。",
     vramRestoring: "画像生成のモデルをVRAMに読み込み直しています…",
+    llmError: "文章AIがエラーを返しました（{status}）: {text}",
     llmServerError: "文章AIのサーバーがエラーを返しました: {err}",
     llmThinkingOnly: "文章AIが考える過程だけで最大トークン数を使い切り、答えを書けませんでした。",
     llmNoThinkRetry: "文章AIが考える過程だけで終わったため、考える過程を省くよう頼み直しています…",
@@ -2857,6 +2888,133 @@ function loadImage(url) {
     img.onerror = () => reject(new Error("画像として開けません"));
     img.src = url;
   });
+}
+
+// ===== アプリ内のお知らせ・確認・入力ダイアログ（alert / confirm / prompt の代わり） =====
+// ブラウザ標準の alert・confirm・prompt は見た目がアプリと合わず、処理も止めてしまうので、<dialog> で出す。
+// どれも Promise を返す。呼び出し側は await して結果を受け取る。
+//   await AppDialog.alert("保存できませんでした");
+//   if (!(await AppDialog.confirm("削除しますか？", { danger: true }))) return;
+//   const name = await AppDialog.prompt("名前", "初期値");   // キャンセルなら null
+// 見た目は shared/css/app-dialog.css（各アプリのトークンで描く）。
+// 押したボタンが「別ウィンドウ」に出したパネルの中にあるときは、そのウィンドウにダイアログを出す。
+class AppDialog {
+  static labels = { ok: "OK", cancel: "キャンセル" };
+
+  static alert(message, opts = {}) {
+    return AppDialog.open({ kind: "alert", message, ...opts }).then(() => undefined);
+  }
+
+  // OK なら true、キャンセル・Esc なら false
+  static confirm(message, opts = {}) {
+    return AppDialog.open({ kind: "confirm", message, ...opts }).then((r) => r === true);
+  }
+
+  // OK なら入力した文字列、キャンセル・Esc なら null
+  static prompt(message, value = "", opts = {}) {
+    return AppDialog.open({ kind: "prompt", message, value, ...opts });
+  }
+
+  // いま処理中のイベントが起きた document（別ウィンドウのパネルなら、そのウィンドウ）
+  static targetDocument() {
+    const t = globalThis.event && globalThis.event.target;
+    const doc = t && (t.ownerDocument || (t.nodeType === 9 ? t : null));
+    return doc && doc.defaultView && !doc.defaultView.closed ? doc : document;
+  }
+
+  static open({ kind, message, value = "", title = "", okText, cancelText, danger = false, placeholder = "" }) {
+    const doc = AppDialog.targetDocument();
+    const make = (tag, cls, text) => {
+      const el = doc.createElement(tag);
+      if (cls) el.className = cls;
+      if (text != null) el.textContent = text;
+      return el;
+    };
+    const dlg = make("dialog", `app-dlg app-dlg-${kind}`);
+    dlg.setAttribute("aria-modal", "true");
+    const form = make("form", "app-dlg-body");
+    form.method = "dialog";
+    if (title) form.append(make("h2", "app-dlg-title", title));
+    const msg = make("p", "app-dlg-msg", String(message ?? ""));
+    msg.id = `app-dlg-msg-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    dlg.setAttribute("aria-describedby", msg.id);
+    form.append(msg);
+    let input = null;
+    if (kind === "prompt") {
+      input = make("input", "app-dlg-input");
+      input.type = "text";
+      input.value = value == null ? "" : String(value);
+      input.placeholder = placeholder;
+      input.setAttribute("aria-labelledby", msg.id);
+      form.append(input);
+    }
+    const row = make("div", "app-dlg-actions");
+    let cancel = null;
+    if (kind !== "alert") {
+      cancel = make("button", "app-dlg-btn", cancelText || AppDialog.labels.cancel);
+      cancel.type = "button";
+      row.append(cancel);
+    }
+    const ok = make("button", `app-dlg-btn ${danger ? "is-danger" : "is-ok"}`, okText || AppDialog.labels.ok);
+    ok.type = "submit";
+    row.append(ok);
+    form.append(row);
+    dlg.append(form);
+    doc.body.append(dlg);
+
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (result) => {
+        if (done) return;
+        done = true;
+        if (dlg.open) dlg.close();
+        dlg.remove();
+        resolve(result);
+      };
+      const cancelResult = kind === "prompt" ? null : false;
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        finish(kind === "prompt" ? input.value : true);
+      });
+      if (cancel) cancel.addEventListener("click", () => finish(cancelResult));
+      // Esc（cancel イベント）や、外から閉じられたとき
+      dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(kind === "alert" ? true : cancelResult); });
+      dlg.addEventListener("close", () => finish(kind === "alert" ? true : cancelResult));
+      try {
+        dlg.showModal();
+      } catch (err) {
+        // <dialog> が使えない・開けないときは、ブラウザ標準のものに戻す（処理を止めないため）
+        console.debug("[AppDialog] showModal できないため標準のダイアログを使います", err);
+        dlg.remove();
+        done = true;
+        const w = doc.defaultView || window;
+        if (kind === "alert") { w.alert(message); resolve(true); }
+        else if (kind === "confirm") resolve(w.confirm(message));
+        else resolve(w.prompt(message, value));
+        return;
+      }
+      if (input) { input.focus(); input.select(); }
+      else ok.focus();
+    });
+  }
+}
+// ===== 1つのクラスを複数のファイルに分けて書く =====
+// 分けた先のファイルでは、クラス（例: class AppGallery { ... }）にメソッドをそのまま書き、
+// 最後に installMixins(App, AppGallery) で App に足す。メソッドは App のものとして動く（this は App のインスタンス）。
+// getter・setter・static も、そのまま移す。同じ名前がすでにあるときは、上書きせずに止める（書き間違いに気づくため）。
+// 分けた先のクラスのコンストラクターとクラスフィールドは使われないので、書かない。
+function installMixins(target, ...parts) {
+  const copy = (from, to, skip, partName) => {
+    for (const name of Object.getOwnPropertyNames(from)) {
+      if (skip.includes(name)) continue;
+      if (Object.prototype.hasOwnProperty.call(to, name)) throw new Error(`${target.name}.${name} が2回定義されています（${partName}）`);
+      Object.defineProperty(to, name, Object.getOwnPropertyDescriptor(from, name));
+    }
+  };
+  for (const part of parts) {
+    copy(part.prototype, target.prototype, ["constructor"], part.name);
+    copy(part, target, ["prototype", "length", "name"], part.name);
+  }
 }
 
 // ===== PANEL WINDOW (SHOW A SIDE PANEL IN A SEPARATE WINDOW) =====
@@ -3764,7 +3922,7 @@ class MetaReader {
     const chunks = await this.pngChunks(buffer);
     if (typeof chunks.parameters === "string") meta = { ...PromptParser.parseA1111(chunks.parameters), raw: chunks.parameters };
     else if (typeof chunks.prompt === "string") {
-      try { meta = PromptParser.parseComfy(JSON.parse(chunks.prompt)); } catch {}
+      try { meta = PromptParser.parseComfy(JSON.parse(chunks.prompt)); } catch (e) { console.debug('[Stillmange] MetaReader.js: 無視したエラー', e); }
     }
     if (!meta) {
       const text = this.userComment(new Uint8Array(buffer));
@@ -4126,7 +4284,7 @@ class SettingsStore {
         if (d.llm && Number(d.llm.maxTokens) === USER_SETTINGS.llm.legacyMaxTokens) d.llm.maxTokens = USER_SETTINGS.llm.defaults.maxTokens;
         return { ...base, ...d, urls: { ...base.urls, ...(d.urls || {}) }, ui, tagDict: d.tagDict || {}, llm: { ...base.llm, ...(d.llm || {}) } };
       }
-    } catch {}
+    } catch (e) { console.debug('[Stillmange] SettingsStore.js: 無視したエラー', e); }
     this.fresh = true;
     return this.defaults();
   }
@@ -4265,7 +4423,7 @@ class A1111Client {
       try {
         const p = await this.get("/sdapi/v1/progress?skip_current_image=true");
         if (typeof p.progress === "number") onProgress(p.progress);
-      } catch {}
+      } catch (e) { console.debug('[Stillmange] A1111Client.js: 無視したエラー', e); }
     }, USER_SETTINGS.pollIntervalMs);
     try {
       const res = await fetch(`${this.base}/sdapi/v1/txt2img`, {
@@ -4279,7 +4437,7 @@ class A1111Client {
         const parsed = JSON.parse(json.info || "{}");
         seed = parsed.seed ?? seed;
         info = (Array.isArray(parsed.infotexts) && parsed.infotexts[0]) || "";
-      } catch {}
+      } catch (e) { console.debug('[Stillmange] A1111Client.js: 無視したエラー', e); }
       return { dataUrl: `data:image/png;base64,${json.images[0]}`, seed, info };
     } finally {
       clearInterval(timer);
@@ -4295,7 +4453,7 @@ class A1111Client {
   }
 
   interrupt() {
-    return fetch(`${this.base}/sdapi/v1/interrupt`, { method: "POST" }).catch(() => {});
+    return fetch(`${this.base}/sdapi/v1/interrupt`, { method: "POST" }).catch((e) => { console.debug('[Stillmange] A1111Client.js: 無視したエラー', e); });
   }
 }
 
@@ -4315,7 +4473,7 @@ class ComfyClient {
       const spec = info.required?.[key] || info.optional?.[key];
       if (Array.isArray(spec?.[0])) return spec[0];
       if (Array.isArray(spec?.[1]?.options)) return spec[1].options;
-    } catch {}
+    } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); }
     return [];
   }
 
@@ -4424,11 +4582,11 @@ class ComfyClient {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === "progress" && (!msg.data.prompt_id || msg.data.prompt_id === promptId)) onProgress(msg.data.value / msg.data.max);
-        } catch {}
+        } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); }
       });
       socket.addEventListener("error", () => {});
-    } catch {}
-    return () => { try { socket?.close(); } catch {} };
+    } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); }
+    return () => { try { socket?.close(); } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); } };
   }
 
   freeVram() {
@@ -4441,11 +4599,10 @@ class ComfyClient {
 
   interrupt() {
     const body = JSON.stringify(this.current ? { prompt_id: this.current } : {});
-    return fetch(`${this.base}/interrupt`, { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
+    return fetch(`${this.base}/interrupt`, { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch((e) => { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); });
   }
 }
 
-// ===== LLM CLIENT =====
 // ===== DEADLINE (TIME LIMIT THAT CAN TELL A STALL FROM A USER CANCEL) =====
 class Deadline {
   static idle(parent, ms) {
@@ -4476,6 +4633,7 @@ class Deadline {
   }
 }
 
+// ===== LLM CLIENT =====
 class LlmClient {
   constructor(cfg) {
     this.cfg = cfg;
@@ -4484,9 +4642,9 @@ class LlmClient {
   get base() { return String(this.cfg.url || "").replace(/\/+$/, ""); }
 
   headers() {
-    const h = { "Content-Type": "application/json" };
-    if (this.cfg.apiKey) h.Authorization = `Bearer ${this.cfg.apiKey}`;
-    return h;
+    const hd = { "Content-Type": "application/json" };
+    if (this.cfg.apiKey) hd.Authorization = `Bearer ${this.cfg.apiKey}`;
+    return hd;
   }
 
   async listModels() {
@@ -4495,6 +4653,56 @@ class LlmClient {
     const res = await fetch(`${this.base}/models`, { headers, signal: AbortSignal.timeout(USER_SETTINGS.probeTimeoutMs) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return ((await res.json()).data || []).map((m) => m.id);
+  }
+
+  get root() { return this.base.replace(/\/v1$/, ""); }
+
+  async unload() {
+    const U = USER_SETTINGS.llm.unload;
+    const t = () => AbortSignal.timeout(USER_SETTINGS.listTimeoutMs);
+    const hd = this.headers();
+    const post = (path, body) => fetch(`${this.root}${path}`, { method: "POST", headers: hd, body: JSON.stringify(body), signal: t() });
+    try {
+      const res = await fetch(`${this.root}/api/v1/models`, { headers: hd, signal: t() });
+      const list = res.ok ? (await res.json()).models : null;
+      if (Array.isArray(list)) {
+        for (const id of list.flatMap((m) => (m.loaded_instances || []).map((i) => i.id))) await post("/api/v1/models/unload", { instance_id: id });
+        return true;
+      }
+    } catch (e) { console.debug('[Still] LlmClient.js: 無視したエラー', e); }
+    try {
+      const ver = await fetch(`${this.root}/api/extra/version`, { signal: t() }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (ver?.result === U.koboldName) {
+        const res = await post("/api/admin/reload_config", { filename: U.koboldOff });
+        const j = res.ok ? await res.json().catch(() => ({})) : null;
+        if (!j || j.success === false) return false;
+        LlmClient.parked = this.root;
+        return true;
+      }
+    } catch (e) { console.debug('[Still] LlmClient.js: 無視したエラー', e); }
+    try {
+      const res = await fetch(`${this.root}/api/ps`, { signal: t() });
+      const list = res.ok ? (await res.json()).models : null;
+      if (Array.isArray(list)) {
+        for (const m of list) await post("/api/generate", { model: m.name || m.model, keep_alive: 0 });
+        return true;
+      }
+    } catch (e) { console.debug('[Still] LlmClient.js: 無視したエラー', e); }
+    return false;
+  }
+
+  async wake(signal) {
+    const U = USER_SETTINGS.llm.unload;
+    LlmClient.parked = null;
+    const started = performance.now();
+    await fetch(`${this.root}/api/admin/reload_config`, { method: "POST", headers: this.headers(), body: JSON.stringify({ filename: U.koboldOn }), signal }).catch(() => null);
+    while (performance.now() - started < U.wakeTimeoutMs) {
+      await sleep(U.wakePollMs);
+      if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+      LlmClient.onProgress?.(fmt(USER_SETTINGS.messages.llmWaking, { sec: Math.round((performance.now() - started) / 1000) }));
+      if ((await this.listModels().catch(() => [])).length) return;
+    }
+    throw new UserError(USER_SETTINGS.messages.llmWakeFailed);
   }
 
   static norm(url) { return String(url || "").trim().replace(/\/+$/, ""); }
@@ -4520,7 +4728,7 @@ class LlmClient {
   }
 
   async chat(system, userText, images, signal, { followUps = [], noThink = false } = {}) {
-    const m = USER_SETTINGS.messages;
+    if (LlmClient.parked && LlmClient.parked === this.root) await this.wake(signal);
     const max = USER_SETTINGS.stall.retries;
     const min = Math.round(USER_SETTINGS.llm.timeoutMs / 60000);
     for (let k = 0; ; k++) {
@@ -4529,8 +4737,8 @@ class LlmClient {
         return await this.chatOnce(system, userText, images, idle, { followUps, noThink });
       } catch (err) {
         if (!idle.timedOut) throw err;
-        if (k >= max) throw Object.assign(new UserError(fmt(m.llmStalledFailed, { min, max })), { stalled: true });
-        LlmClient.onStall?.(fmt(m.llmStalled, { min, k: k + 1, max }));
+        if (k >= max) throw Object.assign(new UserError(fmt(USER_SETTINGS.messages.llmStalledFailed, { min, max })), { stalled: true });
+        LlmClient.onStall?.(fmt(USER_SETTINGS.messages.llmStalled, { min, k: k + 1, max }));
         await sleep(USER_SETTINGS.llm.retryWaitMs);
       } finally {
         idle.stop();
@@ -4573,14 +4781,18 @@ class LlmClient {
       clearInterval(waitTimer);
     }
     idle.touch();
-    if (!res.ok) throw Object.assign(new Error(`文章AIがエラーを返しました（${res.status}）: ${(await res.text()).slice(0, 400)}`), { fatal: res.status >= 400 && res.status < 500 });
+    if (!res.ok) throw Object.assign(new Error(fmt(USER_SETTINGS.messages.llmError, { status: res.status, text: (await res.text()).slice(0, 400) })), { fatal: res.status >= 400 && res.status < 500 });
     const type = res.headers.get("content-type") || "";
     const out = type.includes("text/event-stream") ? await this.readStream(res, idle) : this.readJson(await res.json());
     return this.finish(out);
   }
 
+  static serverError(json) {
+    return Object.assign(new UserError(fmt(USER_SETTINGS.messages.llmServerError, { err: typeof json.error === "string" ? json.error : json.error.message || JSON.stringify(json.error) })), { fatal: true });
+  }
+
   readJson(json) {
-    if (json?.error) throw Object.assign(new UserError(fmt(USER_SETTINGS.messages.llmServerError, { err: typeof json.error === "string" ? json.error : json.error.message || JSON.stringify(json.error) })), { fatal: true });
+    if (json?.error) throw LlmClient.serverError(json);
     const choice = json?.choices?.[0] || {};
     const msg = choice.message || {};
     return { content: msg.content || "", reasoning: msg.reasoning_content || msg.reasoning || "", finish: choice.finish_reason || "" };
@@ -4610,7 +4822,7 @@ class LlmClient {
         if (data === "[DONE]") continue;
         let json;
         try { json = JSON.parse(data); } catch { continue; }
-        if (json.error) throw Object.assign(new UserError(fmt(USER_SETTINGS.messages.llmServerError, { err: typeof json.error === "string" ? json.error : json.error.message || JSON.stringify(json.error) })), { fatal: true });
+        if (json.error) throw LlmClient.serverError(json);
         const choice = json.choices?.[0] || {};
         const d = choice.delta || choice.message || {};
         if (d.content) content += d.content;
@@ -4634,10 +4846,9 @@ class LlmClient {
   }
 
   async askJson(system, userText, images, signal, accept, badMessage) {
-    const m = USER_SETTINGS.messages;
     const tryRead = (reply) => {
       for (const obj of LooseJson.candidates(reply.text, { allowClose: reply.finish !== "length" })) {
-        try { return { ok: true, value: accept(obj) }; } catch {}
+        try { return { ok: true, value: accept(obj) }; } catch (e) { console.debug('[Still] LlmClient.js: 無視したエラー', e); }
       }
       return { ok: false };
     };
@@ -4648,7 +4859,7 @@ class LlmClient {
     for (let attempt = 0; attempt < USER_SETTINGS.llm.jsonRetries; attempt++) {
       if (reply.thinkingOnly || !reply.text) {
         noThink = true;
-        LlmClient.onStall?.(m.llmNoThinkRetry);
+        LlmClient.onStall?.(USER_SETTINGS.messages.llmNoThinkRetry);
         reply = await this.chat(system, userText, images, signal, { noThink });
       } else {
         reply = await this.chat(system, userText, images, signal, {
@@ -4663,8 +4874,8 @@ class LlmClient {
       if (got.ok) return got.value;
     }
     const head = reply.text.replace(/\s+/g, " ").slice(0, USER_SETTINGS.llm.excerptChars);
-    const why = reply.thinkingOnly && reply.finish === "length" ? m.llmThinkingOnly + m.llmTruncated : reply.finish === "length" ? m.llmTruncated : "";
-    throw new UserError(`${badMessage}${why}${head ? fmt(m.llmReplyHead, { head }) : m.llmEmptyReply}`);
+    const why = reply.thinkingOnly && reply.finish === "length" ? USER_SETTINGS.messages.llmThinkingOnly + USER_SETTINGS.messages.llmTruncated : reply.finish === "length" ? USER_SETTINGS.messages.llmTruncated : "";
+    throw new UserError(`${badMessage}${why}${head ? fmt(USER_SETTINGS.messages.llmReplyHead, { head }) : USER_SETTINGS.messages.llmEmptyReply}`);
   }
 }
 
@@ -4881,7 +5092,7 @@ class LooseJson {
         try {
           const obj = JSON.parse(attempt);
           if (obj && typeof obj === "object" && !Array.isArray(obj)) { found.push(obj); break; }
-        } catch {}
+        } catch (e) { console.debug('[Stillmange] LooseJson.js: 無視したエラー', e); }
       }
     }
     return found;
@@ -8647,7 +8858,7 @@ class InspectorView {
     const again = focusKey ? this.findFocus(focusKey) : null;
     if (again) {
       again.focus({ preventScroll: true });
-      if (caret && typeof again.setSelectionRange === "function") { try { again.setSelectionRange(caret[0], caret[1]); } catch {} }
+      if (caret && typeof again.setSelectionRange === "function") { try { again.setSelectionRange(caret[0], caret[1]); } catch (e) { console.debug('[Stillmange] InspectorView.js: 無視したエラー', e); } }
     }
     this.box.scrollTop = scrollTop;
   }
@@ -9561,7 +9772,7 @@ class InspectorView {
     grid.append(h("span", { class: "prop-label", text: "meta" }), meta);
     const size = MossLayout.size(this.doc);
     let tokens = 0;
-    try { tokens = MossLayout.tokens(JSON.stringify(MossLayout.layout(this.doc))); } catch {}
+    try { tokens = MossLayout.tokens(JSON.stringify(MossLayout.layout(this.doc))); } catch (e) { console.debug('[Stillmange] InspectorView.js: 無視したエラー', e); }
     return h("div", { class: "insp-sec" },
       h("h3", { class: "insp-title" }, "生成設定（MOSS）",
         h("button", { class: "mini title-action", text: "おすすめ設定に戻す", onclick: () => app.moss.applyRecommended() })),
@@ -9579,7 +9790,7 @@ class InspectorView {
     const msg = USER_SETTINGS.moss.messages;
     const ta = h("textarea", { class: "moss-json", rows: 16, spellcheck: false, "aria-label": "MOSS に送るJSON", "data-focus": "moss:json" });
     let layout = null;
-    try { layout = MossLayout.layout(this.doc); } catch {}
+    try { layout = MossLayout.layout(this.doc); } catch (e) { console.debug('[Stillmange] InspectorView.js: 無視したエラー', e); }
     ta.value = layout ? MossLayout.format(layout) : m.override;
     const readable = h("pre", { class: "preview-pre moss-readable", text: layout ? MossLayout.readable(layout) : "" });
     const use = h("input", { type: "checkbox", checked: !!m.useOverride });
@@ -9724,7 +9935,7 @@ class LibraryView {
   async ensureHashes() {
     for (const item of this.doc.library) {
       if (item.hash || !item.original || !this.app.assets.has(item.original)) continue;
-      try { item.hash = await fileHash(dataUrlToBlob(this.app.assets.dataUrl(item.original))); } catch {}
+      try { item.hash = await fileHash(dataUrlToBlob(this.app.assets.dataUrl(item.original))); } catch (e) { console.debug('[Stillmange] LibraryView.js: 無視したエラー', e); }
     }
   }
 
@@ -9956,7 +10167,7 @@ class Generator {
     for (const p of todo) this.states.set(p.id, { state: "waiting", progress: 0 });
     let pending = todo;
     for (let round = 0; round <= max && pending.length && !this.abort.signal.aborted; round++) {
-      if (round > 0) await sleep(USER_SETTINGS.llm.retryWaitMs, this.abort.signal).catch(() => {});
+      if (round > 0) await sleep(USER_SETTINGS.llm.retryWaitMs, this.abort.signal).catch((e) => { console.debug('[Stillmange] Generator.js: 無視したエラー', e); });
       const next = [];
       for (const [i, panel] of pending.entries()) {
         if (this.abort.signal.aborted) break;
@@ -11114,7 +11325,7 @@ class App {
     LlmClient.onProgress = (text) => this.progressNote(text);
     this.resources = { models: [], loras: [], samplers: [], schedulers: [], vaes: [], upscalers: [] };
     this.doc = Project.newDoc();
-    try { Prefs.apply(this.doc, this.store.data.prefs); } catch {}
+    try { Prefs.apply(this.doc, this.store.data.prefs); } catch (e) { console.debug('[Stillmange] App.js: 無視したエラー', e); }
     if (this.store.data.ui.tab !== "bubble") this.doc.moss.enabled = this.store.data.ui.tab === "moss";
     this.dirty = false;
     this.editSnap = null;
@@ -11131,7 +11342,7 @@ class App {
     this.bindSplitters();
     this.bindPanels();
     this.bind();
-    this.refreshAll();
+    this.refreshView();
     this.refreshConnection();
     this.refreshLlm();
     this.detectLlm({ quiet: true });
@@ -11221,7 +11432,7 @@ class App {
     const prev = this.history.undo(this.snapshot());
     if (!prev) { this.status(m.nothingUndo); return; }
     this.restore(prev);
-    this.refreshAll();
+    this.refreshView();
     this.status(m.undone);
   }
 
@@ -11231,7 +11442,7 @@ class App {
     const next = this.history.redo(this.snapshot());
     if (!next) { this.status(m.nothingRedo); return; }
     this.restore(next);
-    this.refreshAll();
+    this.refreshView();
     this.status(m.redone);
   }
 
@@ -11265,7 +11476,7 @@ class App {
     try {
       this.store.data.prefs = Prefs.capture(this.doc);
       this.store.save();
-    } catch {}
+    } catch (e) { console.debug('[Stillmange] App.js: 無視したエラー', e); }
   }
 
   afterChange({ inspector = true } = {}) {
@@ -11282,6 +11493,92 @@ class App {
     if (inspector) this.inspector.render();
   }
 
+  afterRuntime({ inspector = false } = {}) {
+    this.canvas.render();
+    this.updateProgress();
+    if (inspector) this.inspector.render();
+  }
+
+  // 画面全体を作品の内容に合わせて描き直す（起動・元に戻す・やり直し・作品ファイルを開いたとき）。
+  // 「更新」ボタンの接続の更新は refreshAll()（AppConnection.js）で、別のもの。
+  // 以前はどちらも refreshAll という名前で、こちらが上書きされて使われていなかった（2026-12-08 に名前を分けて直した）。
+  refreshView() {
+    this.afterChange();
+    this.updateUndoUi();
+    this.updateRunUi();
+  }
+
+  onSelectionChanged() {
+    this.canvas.render();
+    this.updateTools();
+    const ui = this.store.data.ui;
+    const nextTab = this.canvas.selectedBubble ? "bubble" : (this.canvas.selectedId && ui.mode !== "bubble" ? "panel" : ui.tab);
+    if (nextTab !== ui.tab) {
+      ui.tab = nextTab;
+      this.store.save();
+    }
+    this.inspector.render();
+    if (this.library.dialog.open) this.library.renderDialog();
+  }
+
+  status(text, isError = false) {
+    this.statusBase = text;
+    $("run-status").textContent = text;
+    $("run-status").className = isError ? "err" : "";
+  }
+
+  progressNote(text) {
+    $("run-status").textContent = `${this.statusBase || ""} ${text}`.trim();
+  }
+
+  updateUndoUi() {
+    $("cv-undo").disabled = !this.history.undoStack.length;
+    $("cv-redo").disabled = !this.history.redoStack.length;
+  }
+
+  updateProgress() {
+    const pct = Math.round((this.moss.busy ? this.moss.progress() : this.generator.overall()) * 100);
+    $("progress-bar").style.width = `${pct}%`;
+    $("progress").setAttribute("aria-valuenow", String(pct));
+    $("progress-pct").textContent = `${pct}%`;
+  }
+
+  updateRunUi() {
+    const moss = this.doc.moss?.enabled;
+    $("cancel").hidden = !this.generator.busy && !this.llmBusy && !this.moss.busy;
+    $("skip-filled").checked = !!this.store.data.ui.skipFilled;
+    $("run").textContent = moss ? "④ MOSSで生成" : this.generator.busy ? "④ 実行（追加）" : "④ 実行";
+    $("run").disabled = !!moss && this.moss.busy;
+    $("run-target").disabled = !!moss;
+    $("skip-filled").disabled = !!moss;
+    $("use-llm").checked = !!this.store.data.ui.useLlm;
+    this.updateProgress();
+  }
+
+  setMode(mode) {
+    const ui = this.store.data.ui;
+    if (ui.mode === mode) return;
+    this.canvas.stopCut();
+    ui.mode = mode;
+    if (mode !== "bubble") this.canvas.selectedBubble = null;
+    if (mode === "bubble") {
+      if (ui.tab !== "bubble") this.bubbleReturnTab = ui.tab;
+      ui.tab = "bubble";
+    } else if (ui.tab === "bubble") {
+      ui.tab = this.bubbleReturnTab || "panel";
+      this.bubbleReturnTab = null;
+    }
+    this.store.save();
+    this.updateLeft();
+    this.updateTools();
+    this.canvas.render();
+    this.renderMossStrip();
+    this.inspector.render();
+  }
+}
+// ===== App の続き: 作品の種類・MOSS の画像（切り替え・フェード） =====
+// App クラスのメソッドを分けて書いたもの（this は App のインスタンス）。shared/js/Mixins.js の installMixins で App に足す。
+class AppMoss {
   applyWorkType(id) {
     const c = USER_SETTINGS.moss;
     const type = c.workTypes.find(([k]) => k === id);
@@ -11443,87 +11740,11 @@ class App {
     }));
     strip.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-
-  afterRuntime({ inspector = false } = {}) {
-    this.canvas.render();
-    this.updateProgress();
-    if (inspector) this.inspector.render();
-  }
-
-  refreshAll() {
-    this.afterChange();
-    this.updateUndoUi();
-    this.updateRunUi();
-  }
-
-  onSelectionChanged() {
-    this.canvas.render();
-    this.updateTools();
-    const ui = this.store.data.ui;
-    const nextTab = this.canvas.selectedBubble ? "bubble" : (this.canvas.selectedId && ui.mode !== "bubble" ? "panel" : ui.tab);
-    if (nextTab !== ui.tab) {
-      ui.tab = nextTab;
-      this.store.save();
-    }
-    this.inspector.render();
-    if (this.library.dialog.open) this.library.renderDialog();
-  }
-
-  status(text, isError = false) {
-    this.statusBase = text;
-    $("run-status").textContent = text;
-    $("run-status").className = isError ? "err" : "";
-  }
-
-  progressNote(text) {
-    $("run-status").textContent = `${this.statusBase || ""} ${text}`.trim();
-  }
-
-  updateUndoUi() {
-    $("cv-undo").disabled = !this.history.undoStack.length;
-    $("cv-redo").disabled = !this.history.redoStack.length;
-  }
-
-  updateProgress() {
-    const pct = Math.round((this.moss.busy ? this.moss.progress() : this.generator.overall()) * 100);
-    $("progress-bar").style.width = `${pct}%`;
-    $("progress").setAttribute("aria-valuenow", String(pct));
-    $("progress-pct").textContent = `${pct}%`;
-  }
-
-  updateRunUi() {
-    const moss = this.doc.moss?.enabled;
-    $("cancel").hidden = !this.generator.busy && !this.llmBusy && !this.moss.busy;
-    $("skip-filled").checked = !!this.store.data.ui.skipFilled;
-    $("run").textContent = moss ? "④ MOSSで生成" : this.generator.busy ? "④ 実行（追加）" : "④ 実行";
-    $("run").disabled = !!moss && this.moss.busy;
-    $("run-target").disabled = !!moss;
-    $("skip-filled").disabled = !!moss;
-    $("use-llm").checked = !!this.store.data.ui.useLlm;
-    this.updateProgress();
-  }
-
-  setMode(mode) {
-    const ui = this.store.data.ui;
-    if (ui.mode === mode) return;
-    this.canvas.stopCut();
-    ui.mode = mode;
-    if (mode !== "bubble") this.canvas.selectedBubble = null;
-    if (mode === "bubble") {
-      if (ui.tab !== "bubble") this.bubbleReturnTab = ui.tab;
-      ui.tab = "bubble";
-    } else if (ui.tab === "bubble") {
-      ui.tab = this.bubbleReturnTab || "panel";
-      this.bubbleReturnTab = null;
-    }
-    this.store.save();
-    this.updateLeft();
-    this.updateTools();
-    this.canvas.render();
-    this.renderMossStrip();
-    this.inspector.render();
-  }
-
+}
+installMixins(App, AppMoss);
+// ===== App の続き: 左右のパネル（畳む・別ウィンドウ・幅）と左パネル =====
+// App クラスのメソッドを分けて書いたもの（this は App のインスタンス）。shared/js/Mixins.js の installMixins で App に足す。
+class AppPanels {
   // SIDE PANELS (FOLD / SEPARATE WINDOW)
   bindPanels() {
     PanelWindow.onWindow((doc, win) => {
@@ -11783,7 +12004,11 @@ class App {
   svgModeClass() {
     $("page-svg").classList.toggle("mode-bubble", this.store.data.ui.mode === "bubble");
   }
-
+}
+installMixins(App, AppPanels);
+// ===== App の続き: キー操作とキャンバスの編集（コマ・画像・吹き出し） =====
+// App クラスのメソッドを分けて書いたもの（this は App のインスタンス）。shared/js/Mixins.js の installMixins で App に足す。
+class AppCanvasOps {
   // BINDINGS
   bind() {
     const m = USER_SETTINGS.messages;
@@ -12110,7 +12335,11 @@ class App {
     });
     this.canvas.selectBubble(copy.id);
   }
-
+}
+installMixins(App, AppCanvasOps);
+// ===== App の続き: 文章AIによるプロンプト作成・生成・ライブラリの当てはめ =====
+// App クラスのメソッドを分けて書いたもの（this は App のインスタンス）。shared/js/Mixins.js の installMixins で App に足す。
+class AppGeneration {
   // LLM PROMPTS
   async writePrompt(panel, signal) {
     const result = await PromptWriter.write(this, panel, signal);
@@ -12540,7 +12769,11 @@ class App {
     if (!panel) { this.status(USER_SETTINGS.messages.needPanel, true); return; }
     this.commit(() => { panel.prompt[genre] = InspectorView.appendTag(panel.prompt[genre], tag); });
   }
-
+}
+installMixins(App, AppGeneration);
+// ===== App の続き: 接続（画像AI・文章AI） =====
+// App クラスのメソッドを分けて書いたもの（this は App のインスタンス）。shared/js/Mixins.js の installMixins で App に足す。
+class AppConnection {
   // CONNECTION
   nextProbe() {
     this.probeTicket = (this.probeTicket || 0) + 1;
@@ -12711,7 +12944,11 @@ class App {
     this.updateLeft();
     this.refreshConnection();
   }
-
+}
+installMixins(App, AppConnection);
+// ===== App の続き: 作品ファイル・PNG の書き出し・Prompt Reel への投稿 =====
+// App クラスのメソッドを分けて書いたもの（this は App のインスタンス）。shared/js/Mixins.js の installMixins で App に足す。
+class AppShare {
   // PROJECT FILES
   saveProject() {
     const used = new Set();
@@ -12742,7 +12979,7 @@ class App {
       this.canvas.selectedEdge = null;
       this.canvas.selectedBubble = null;
       this.dirty = false;
-      this.refreshAll();
+      this.refreshView();
       this.status(m.projectLoaded);
     } catch (err) {
       this.status(err instanceof UserError ? err.message : `${m.projectBad}（${err.message}）`, true);
@@ -12899,7 +13136,7 @@ class App {
     try {
       win.document.title = "Prompt Reel";
       win.document.body.textContent = USER_SETTINGS.messages.shareOpening;
-    } catch {}
+    } catch (e) { console.debug('[Stillmange] App.js: 無視したエラー', e); }
     return win;
   }
 
@@ -12941,6 +13178,7 @@ class App {
     }
   }
 }
+installMixins(App, AppShare);
 
 document.addEventListener("DOMContentLoaded", () => {
   NumberControl.watch(document.body);
