@@ -2378,7 +2378,7 @@ Rules:
   },
   stall: { imageTimeoutMs: 1800000, retries: 2 },
   vramReloadTimeoutMs: 600000,
-  numberControl: { repeatDelayMs: 400, repeatMs: 70 },
+  numberControl: { repeatDelayMs: 400, repeatMs: 70, includeRanges: true },
   sidePanels: { left: [220, 600, 300], right: [260, 720, 360], centerMin: 320, splitterPx: 6 },
   panelWindow: {
     pollMs: 1000,
@@ -4296,7 +4296,10 @@ class SettingsStore {
   get url() { return this.data.urls[this.data.backend]; }
 }
 
-// ===== NETWORK =====
+// ===== NETWORK（接続の確認。Still アプリ共通） =====
+// probe(url) は "ok"（つながった）/ "error"（つながったがエラーが返った。番号は Net.lastStatus）/ "cors"（動いているが、このページからの接続が許可されていない）/ "down"（つながらない）を返す。
+// message(state, line) はその説明。USER_SETTINGS.messages の probeOk / probeCors / probeDown / probeError を使う。
+// probeCorsFile があるアプリ（Stillmange）では、file:// で開いているとき、起動オプションの行（line。省略すると corsLine()）を入れた説明を出す。
 class Net {
   static async probe(url) {
     const timeout = USER_SETTINGS.probeTimeoutMs;
@@ -4314,31 +4317,51 @@ class Net {
     }
   }
 
+  // このページのオリジン（file:// で開いているときは null）
   static pageOrigin() {
     return location.protocol.startsWith("http") ? location.origin : null;
   }
 
-  static corsLine(backend) {
-    const b = USER_SETTINGS.backends[backend];
+  // 画像AIの起動オプションのうち、このページからの接続を許可する部分（USER_SETTINGS.backends[backend].cors / corsAny）
+  static corsLine(backend = USER_SETTINGS.defaultBackend) {
+    const b = USER_SETTINGS.backends?.[backend];
+    if (!b) return "";
     const origin = this.pageOrigin();
-    return origin ? fmt(b.cors, { origin }) : b.corsAny;
+    return origin ? Net.fill(b.cors, { origin }) : b.corsAny;
   }
 
-  static message(state, line = Net.corsLine(USER_SETTINGS.defaultBackend)) {
+  static message(state, line) {
     const m = USER_SETTINGS.messages;
     const origin = this.pageOrigin();
-    const cors = origin ? fmt(m.probeCors, { origin }) : fmt(m.probeCorsFile, { line });
-    return { ok: m.probeOk, cors, down: m.probeDown, error: fmt(m.probeError, { status: Net.lastStatus || "?" }) }[state];
+    const cors = !origin && m.probeCorsFile
+      ? Net.fill(m.probeCorsFile, { line: line ?? this.corsLine() })
+      : Net.fill(m.probeCors, { origin: origin || "file://" });
+    return { ok: m.probeOk, cors, down: m.probeDown, error: Net.fill(m.probeError, { status: Net.lastStatus || "?" }) }[state];
+  }
+
+  static fill(text, vars) {
+    return String(text ?? "").replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
   }
 }
 
-// ===== A1111 / FORGE CLIENT =====
-class A1111Client {
+// ===== SD WebUI（A1111 / Forge / Forge Neo）とのやりとりの土台（Still アプリ共通） =====
+// 各アプリの A1111Client はこれを継承し、送る内容（プロンプトや設定）の組み立てと結果の形だけを自分で持つ。
+// ここにあるのは、どのアプリでも同じ通信の部分だけ:
+//   get / loraList / refreshLists … 一覧を読む・読み直させる
+//   txt2img(payload, { signal, onProgress }) … 送って、終わるまで進み具合（0〜1）を知らせ、{ image（base64）, seed, info } を返す
+//   freeVram / restoreVram / interrupt
+// エラーの文面はアプリごとに違うので、errorText(kind, vars) を上書きして変える。kind: "rejected"（{status}, {text}）/ "noImage"
+class A1111Base {
   constructor(url) {
-    this.base = url.replace(/\/+$/, "");
+    this.base = String(url || "").replace(/\/+$/, "");
   }
 
   get probeUrl() { return `${this.base}/sdapi/v1/samplers`; }
+
+  errorText(kind, vars = {}) {
+    if (kind === "rejected") return `WebUI がエラーを返しました（${vars.status}）: ${vars.text}`;
+    return "画像が返ってきませんでした。";
+  }
 
   async get(path) {
     const res = await fetch(this.base + path, { signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) });
@@ -4346,19 +4369,21 @@ class A1111Client {
     return res.json();
   }
 
+  // WebUI に LoRA・Checkpoint・VAE の一覧を読み直させる
   async refreshLists() {
     const post = (path) => fetch(this.base + path, { method: "POST", signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) }).catch(() => null);
     await Promise.all([post("/sdapi/v1/refresh-loras"), post("/sdapi/v1/refresh-checkpoints"), post("/sdapi/v1/refresh-vae")]);
   }
 
+  // LoRA の名前の一覧。web-app-cors の速い窓口を先に試し、無ければ WebUI の API（時間がかかることがある）を使う
   async loraList() {
     const quick = await fetch(this.base + "/web-app-cors/loras", { signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) }).catch(() => null);
     if (quick?.ok) {
       const list = await quick.json().catch(() => null);
       if (Array.isArray(list)) return list.map((l) => l?.name).filter(Boolean);
     }
-    const res = await fetch(this.base + "/sdapi/v1/loras", { signal: AbortSignal.timeout(USER_SETTINGS.loraListTimeoutMs) });
-    if (res.status === 404) throw new Error(USER_SETTINGS.messages.loraApiMissing);
+    const res = await fetch(this.base + "/sdapi/v1/loras", { signal: AbortSignal.timeout(USER_SETTINGS.loraListTimeoutMs || USER_SETTINGS.listTimeoutMs) });
+    if (res.status === 404 && USER_SETTINGS.messages.loraApiMissing) throw new Error(USER_SETTINGS.messages.loraApiMissing);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const data = JSON.parse(text.replace(/(?<=[:\[,]\s*)-?(?:NaN|Infinity)(?=\s*[,\]}])/g, "null"));
@@ -4366,6 +4391,46 @@ class A1111Client {
     return data.map((l) => l?.name).filter(Boolean);
   }
 
+  async txt2img(payload, { signal, onProgress } = {}) {
+    const timer = setInterval(async () => {
+      try {
+        const p = await this.get("/sdapi/v1/progress?skip_current_image=true");
+        if (typeof p.progress === "number") onProgress?.(p.progress);
+      } catch (e) { console.debug('[Still] A1111Base.js: 無視したエラー', e); }
+    }, USER_SETTINGS.pollIntervalMs);
+    try {
+      const res = await fetch(`${this.base}/sdapi/v1/txt2img`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal,
+      });
+      if (!res.ok) throw new Error(this.errorText("rejected", { status: res.status, text: (await res.text()).slice(0, 400) }));
+      const json = await res.json();
+      if (!json.images?.length) throw new Error(this.errorText("noImage"));
+      let seed = payload.seed, info = "";
+      try {
+        const parsed = JSON.parse(json.info || "{}");
+        seed = parsed.seed ?? seed;
+        info = (Array.isArray(parsed.infotexts) && parsed.infotexts[0]) || "";
+      } catch (e) { console.debug('[Still] A1111Base.js: 無視したエラー', e); }
+      return { image: json.images[0], seed, info };
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  freeVram() {
+    return fetch(`${this.base}/sdapi/v1/unload-checkpoint`, { method: "POST", signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) }).then((r) => r.ok).catch(() => false);
+  }
+
+  restoreVram() {
+    return fetch(`${this.base}/sdapi/v1/reload-checkpoint`, { method: "POST", signal: AbortSignal.timeout(USER_SETTINGS.vramReloadTimeoutMs) }).then((r) => r.ok).catch(() => false);
+  }
+
+  interrupt() {
+    return fetch(`${this.base}/sdapi/v1/interrupt`, { method: "POST" }).catch((e) => { console.debug('[Still] A1111Base.js: 無視したエラー', e); });
+  }
+}
+// ===== A1111 / FORGE CLIENT（通信の土台は shared/js/A1111Base.js） =====
+class A1111Client extends A1111Base {
   async resources() {
     const safe = (path, map) => this.get(path).then(map).catch(() => []);
     let loraError = "";
@@ -4419,52 +4484,39 @@ class A1111Client {
     };
     if (s.scheduler) payload.scheduler = s.scheduler;
     if (s.hires) Object.assign(payload, { enable_hr: true, hr_scale: s.hrScale, hr_upscaler: s.hrUpscaler, denoising_strength: s.hrDenoise, hr_second_pass_steps: s.hrSteps });
-    const timer = setInterval(async () => {
-      try {
-        const p = await this.get("/sdapi/v1/progress?skip_current_image=true");
-        if (typeof p.progress === "number") onProgress(p.progress);
-      } catch (e) { console.debug('[Stillmange] A1111Client.js: 無視したエラー', e); }
-    }, USER_SETTINGS.pollIntervalMs);
-    try {
-      const res = await fetch(`${this.base}/sdapi/v1/txt2img`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal,
-      });
-      if (!res.ok) throw new Error(`WebUI がエラーを返しました（${res.status}）: ${(await res.text()).slice(0, 400)}`);
-      const json = await res.json();
-      if (!json.images?.length) throw new Error("画像が返ってきませんでした。");
-      let seed = s.seed, info = "";
-      try {
-        const parsed = JSON.parse(json.info || "{}");
-        seed = parsed.seed ?? seed;
-        info = (Array.isArray(parsed.infotexts) && parsed.infotexts[0]) || "";
-      } catch (e) { console.debug('[Stillmange] A1111Client.js: 無視したエラー', e); }
-      return { dataUrl: `data:image/png;base64,${json.images[0]}`, seed, info };
-    } finally {
-      clearInterval(timer);
-    }
-  }
-
-  freeVram() {
-    return fetch(`${this.base}/sdapi/v1/unload-checkpoint`, { method: "POST", signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) }).then((r) => r.ok).catch(() => false);
-  }
-
-  restoreVram() {
-    return fetch(`${this.base}/sdapi/v1/reload-checkpoint`, { method: "POST", signal: AbortSignal.timeout(USER_SETTINGS.vramReloadTimeoutMs) }).then((r) => r.ok).catch(() => false);
-  }
-
-  interrupt() {
-    return fetch(`${this.base}/sdapi/v1/interrupt`, { method: "POST" }).catch((e) => { console.debug('[Stillmange] A1111Client.js: 無視したエラー', e); });
+    const { image, seed, info } = await this.txt2img(payload, { signal, onProgress });
+    return { dataUrl: `data:image/png;base64,${image}`, seed, info };
   }
 }
 
-// ===== COMFYUI CLIENT =====
-class ComfyClient {
+// ===== ComfyUI とのやりとりの土台（Still アプリ共通） =====
+// 各アプリの ComfyClient はこれを継承し、ワークフローの組み立てと結果の受け取り方だけを自分で持つ。
+// ここにあるのは、どのアプリでも同じ通信の部分だけ:
+//   inputList   … ノードの選択肢（モデル名の一覧など）を読む
+//   queue       … ワークフローを送って prompt_id を受け取る
+//   run         … 送ってから、終わるまで待つ（進み具合は onProgress(0〜1)）。終わった記録（history の1件）を onEntry に渡し、その戻り値を返す
+//   outputImages / view … 記録から画像の一覧を取り出す / 画像を受け取る
+//   watch / freeVram / restoreVram / interrupt
+// エラーの文面と種類はアプリごとに違うので、errorText(kind, vars) と fail(text) を上書きして変える。
+//   kind: "rejected"（{status}, {text}）/ "failed"（{err}）/ "noImage"
+class ComfyBase {
   constructor(url) {
-    this.base = url.replace(/\/+$/, "");
+    this.base = String(url || "").replace(/\/+$/, "");
     this.clientId = uid() + uid();
+    this.current = null;
   }
 
   get probeUrl() { return `${this.base}/system_stats`; }
+
+  errorText(kind, vars = {}) {
+    if (kind === "rejected") return `ComfyUI がワークフローを受け付けませんでした（${vars.status}）: ${vars.text}`;
+    if (kind === "failed") return `ComfyUI の実行中にエラー: ${vars.err || "不明"}`;
+    return "画像が返ってきませんでした。";
+  }
+
+  fail(text) {
+    return new Error(text);
+  }
 
   async inputList(classType, key) {
     try {
@@ -4473,10 +4525,87 @@ class ComfyClient {
       const spec = info.required?.[key] || info.optional?.[key];
       if (Array.isArray(spec?.[0])) return spec[0];
       if (Array.isArray(spec?.[1]?.options)) return spec[1].options;
-    } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); }
+    } catch (e) { console.debug('[Still] ComfyBase.js: 無視したエラー', e); }
     return [];
   }
 
+  async queue(graph, signal) {
+    const res = await fetch(`${this.base}/prompt`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: graph, client_id: this.clientId }), signal,
+    });
+    if (!res.ok) throw this.fail(this.errorText("rejected", { status: res.status, text: (await res.text()).slice(0, 600) }));
+    return (await res.json()).prompt_id;
+  }
+
+  async run(graph, { signal, onProgress } = {}, onEntry) {
+    const promptId = await this.queue(graph, signal);
+    this.current = promptId;
+    const stop = this.watch(promptId, onProgress);
+    try {
+      for (;;) {
+        if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+        const hist = await (await fetch(`${this.base}/history/${promptId}`, { signal })).json();
+        const entry = hist[promptId];
+        if (entry) {
+          if (entry.status?.status_str === "error") {
+            const err = (entry.status.messages || []).find((m) => m[0] === "execution_error");
+            throw this.fail(this.errorText("failed", { err: err?.[1]?.exception_message || "" }));
+          }
+          return await onEntry(entry);
+        }
+        await sleep(USER_SETTINGS.pollIntervalMs);
+      }
+    } finally {
+      stop();
+      this.current = null;
+    }
+  }
+
+  // 記録の中の画像（outputOnly なら type が output のものだけ）。1枚も無ければエラー
+  outputImages(entry, { outputOnly = false } = {}) {
+    let images = Object.values(entry.outputs || {}).flatMap((o) => o.images || []);
+    if (outputOnly) images = images.filter((x) => (x.type || "output") === "output");
+    if (!images.length) throw this.fail(this.errorText("noImage"));
+    return images;
+  }
+
+  async view(info, signal) {
+    const q = new URLSearchParams({ filename: info.filename, subfolder: info.subfolder || "", type: info.type || "output" });
+    return (await fetch(`${this.base}/view?${q}`, { signal })).blob();
+  }
+
+  watch(promptId, onProgress) {
+    let socket;
+    try {
+      socket = new WebSocket(`${this.base.replace(/^http/, "ws")}/ws?clientId=${this.clientId}`);
+      socket.addEventListener("message", (ev) => {
+        if (typeof ev.data !== "string") return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "progress" && (!msg.data.prompt_id || msg.data.prompt_id === promptId)) onProgress?.(msg.data.value / msg.data.max);
+        } catch (e) { console.debug('[Still] ComfyBase.js: 無視したエラー', e); }
+      });
+      socket.addEventListener("error", () => {});
+    } catch (e) { console.debug('[Still] ComfyBase.js: 無視したエラー', e); }
+    return () => { try { socket?.close(); } catch (e) { console.debug('[Still] ComfyBase.js: 無視したエラー', e); } };
+  }
+
+  freeVram() {
+    return fetch(`${this.base}/free`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ unload_models: true, free_memory: true }), signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) }).then((r) => r.ok).catch(() => false);
+  }
+
+  restoreVram() {
+    return Promise.resolve(true);
+  }
+
+  interrupt() {
+    const body = JSON.stringify(this.current ? { prompt_id: this.current } : {});
+    return fetch(`${this.base}/interrupt`, { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch((e) => { console.debug('[Still] ComfyBase.js: 無視したエラー', e); });
+  }
+}
+// ===== COMFYUI CLIENT（通信の土台は shared/js/ComfyBase.js） =====
+class ComfyClient extends ComfyBase {
   async resources() {
     const [models, loras, samplers, schedulers, vaes, upscalers] = await Promise.all([
       this.inputList("CheckpointLoaderSimple", "ckpt_name"), this.inputList("LoraLoader", "lora_name"),
@@ -4540,66 +4669,11 @@ class ComfyClient {
 
   async generate(spec, { signal, onProgress }) {
     if (!spec.model && !this.custom) throw new UserError(USER_SETTINGS.messages.needModelComfy);
-    const res = await fetch(`${this.base}/prompt`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: this.workflowFor(spec), client_id: this.clientId }), signal,
+    return this.run(this.workflowFor(spec), { signal, onProgress }, async (entry) => {
+      const images = this.outputImages(entry);
+      const blob = await this.view(images[images.length - 1], signal);
+      return { dataUrl: await blobToDataUrl(blob), seed: spec.settings.seed };
     });
-    if (!res.ok) throw new Error(`ComfyUI がワークフローを受け付けませんでした（${res.status}）: ${(await res.text()).slice(0, 600)}`);
-    const promptId = (await res.json()).prompt_id;
-    this.current = promptId;
-    const stop = this.watch(promptId, onProgress);
-    try {
-      for (;;) {
-        if (signal.aborted) throw new DOMException("aborted", "AbortError");
-        const hist = await (await fetch(`${this.base}/history/${promptId}`, { signal })).json();
-        const entry = hist[promptId];
-        if (entry) {
-          if (entry.status?.status_str === "error") {
-            const err = (entry.status.messages || []).find((m) => m[0] === "execution_error");
-            throw new Error(`ComfyUI の実行中にエラー: ${err?.[1]?.exception_message || "不明"}`);
-          }
-          const images = Object.values(entry.outputs || {}).flatMap((o) => o.images || []);
-          if (!images.length) throw new Error("画像が返ってきませんでした。");
-          const info = images[images.length - 1];
-          const q = new URLSearchParams({ filename: info.filename, subfolder: info.subfolder || "", type: info.type || "output" });
-          const blob = await (await fetch(`${this.base}/view?${q}`, { signal })).blob();
-          return { dataUrl: await blobToDataUrl(blob), seed: spec.settings.seed };
-        }
-        await sleep(USER_SETTINGS.pollIntervalMs);
-      }
-    } finally {
-      stop();
-      this.current = null;
-    }
-  }
-
-  watch(promptId, onProgress) {
-    let socket;
-    try {
-      socket = new WebSocket(`${this.base.replace(/^http/, "ws")}/ws?clientId=${this.clientId}`);
-      socket.addEventListener("message", (ev) => {
-        if (typeof ev.data !== "string") return;
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === "progress" && (!msg.data.prompt_id || msg.data.prompt_id === promptId)) onProgress(msg.data.value / msg.data.max);
-        } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); }
-      });
-      socket.addEventListener("error", () => {});
-    } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); }
-    return () => { try { socket?.close(); } catch (e) { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); } };
-  }
-
-  freeVram() {
-    return fetch(`${this.base}/free`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ unload_models: true, free_memory: true }), signal: AbortSignal.timeout(USER_SETTINGS.listTimeoutMs) }).then((r) => r.ok).catch(() => false);
-  }
-
-  restoreVram() {
-    return Promise.resolve(true);
-  }
-
-  interrupt() {
-    const body = JSON.stringify(this.current ? { prompt_id: this.current } : {});
-    return fetch(`${this.base}/interrupt`, { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch((e) => { console.debug('[Stillmange] ComfyClient.js: 無視したエラー', e); });
   }
 }
 
@@ -4962,7 +5036,7 @@ class Infotext {
   }
 }
 
-// ===== PNG TEXT CHUNK WRITER =====
+// ===== PNG の判定と、テキスト（iTXt）の書き込み（Still アプリ共通。withText は ZipWriter.crc32 を使う） =====
 class PngText {
   static isPng(bytes) {
     return [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => bytes[i] === b);
@@ -4994,7 +5068,7 @@ class PngText {
       const type = String.fromCharCode(...bytes.subarray(pos + 4, pos + 8));
       const whole = bytes.subarray(pos, pos + 12 + length);
       const isText = type === "tEXt" || type === "iTXt" || type === "zTXt";
-      const sameKey = isText && MetaReader.latin1(bytes.subarray(pos + 8, pos + 8 + Math.min(length, 80))).split("\u0000")[0] === key;
+      const sameKey = isText && String.fromCharCode(...bytes.subarray(pos + 8, pos + 8 + Math.min(length, 80))).split("\u0000")[0] === key;
       if (!sameKey) parts.push(whole);
       if (type === "IHDR" && !inserted) { parts.push(itxt); inserted = true; }
       if (type === "IEND") break;
@@ -5008,16 +5082,25 @@ class PngText {
   }
 }
 
-// ===== CORS EXTENSIONS FOR FORGE / COMFYUI (DOWNLOAD) =====
+// ===== CORS EXTENSIONS FOR SD WEBUI / COMFYUI（web-app-cors の ZIP を作ってダウンロード。Still アプリ共通） =====
+// 設定は USER_SETTINGS.corsExtensions[backend]（folder / file / zipName / source / readme / pingPath / defaultOrigins）。
+// 接続を許可するオリジンは「このページのオリジン」＋ defaultOrigins（無ければ USER_SETTINGS.pagesOrigin）。
+// 画像AIの URL の初期値は USER_SETTINGS.backends[backend].url。無いアプリ（Stillmotion）は defaultComfyUrl / sd.backends を使う。
 class CorsExtension {
   static origins(backend) {
     const cfg = USER_SETTINGS.corsExtensions[backend];
     const page = Net.pageOrigin();
-    return [...new Set([...(page ? [page] : []), ...cfg.defaultOrigins])];
+    return [...new Set([...(page ? [page] : []), ...(cfg?.defaultOrigins || [USER_SETTINGS.pagesOrigin])])];
+  }
+
+  static defaultUrl(backend) {
+    if (USER_SETTINGS.backends?.[backend]) return USER_SETTINGS.backends[backend].url;
+    if (backend === "comfy" && USER_SETTINGS.defaultComfyUrl) return USER_SETTINGS.defaultComfyUrl;
+    return USER_SETTINGS.sd?.backends?.[backend]?.url || "";
   }
 
   static pingUrl(backend, baseUrl) {
-    return `${String(baseUrl || USER_SETTINGS.backends[backend].url).replace(/\/+$/, "")}${USER_SETTINGS.corsExtensions[backend].pingPath}`;
+    return `${String(baseUrl || this.defaultUrl(backend)).replace(/\/+$/, "")}${USER_SETTINGS.corsExtensions[backend].pingPath}`;
   }
 
   static zip(backend) {
@@ -5033,6 +5116,16 @@ class CorsExtension {
 
   static download(backend) {
     downloadBlob(this.zip(backend), USER_SETTINGS.corsExtensions[backend].zipName);
+  }
+
+  // 拡張機能が入っていれば { version, server } を、入っていなければ null を返す
+  static async ping(backend, baseUrl) {
+    try {
+      const res = await fetch(this.pingUrl(backend, baseUrl), { signal: AbortSignal.timeout(USER_SETTINGS.probeTimeoutMs) });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -11057,15 +11150,26 @@ class WorkflowCard {
 }
 // ===== END SHARED WORKFLOW CODE =====
 
-// ===== NUMBER CONTROL (SLIDER + STEPPER + CLICK TO TYPE) =====
+// ===== 数値の入力（スライダー＋ステッパー＋数値を押すと手入力。Still アプリ共通） =====
+// ページ内の input[type=number]（設定によっては input[type=range] も）をすべて置き換える（あとから追加された欄も）。
+// 元の input は隠して残し、値の読み書きとイベント（input / change）はそのまま使えるようにする。
+// アプリごとの違いは USER_SETTINGS.numberControl で切り替える。
+//   repeatDelayMs / repeatMs … ＋−を押し続けたときに繰り返し始めるまでの時間と間隔
+//   includeRanges           … true なら input[type=range] も置き換え、data-slider-min / max が無い欄は min / max をスライダーの範囲にする
+//                              （Stillmange・Stillmotion は true、Stillframe・Stillsheet は false）
 class NumberControl {
+  static selector() {
+    return USER_SETTINGS.numberControl.includeRanges ? 'input[type="range"], input[type="number"]' : 'input[type="number"]';
+  }
+
   static watch(root) {
-    root.querySelectorAll('input[type="range"], input[type="number"]').forEach((el) => this.enhance(el));
+    const sel = this.selector();
+    root.querySelectorAll(sel).forEach((el) => this.enhance(el));
     const obs = new MutationObserver((list) => {
       for (const rec of list) for (const node of rec.addedNodes) {
         if (node.nodeType !== 1) continue;
-        if (node.matches?.('input[type="range"], input[type="number"]')) this.enhance(node);
-        node.querySelectorAll?.('input[type="range"], input[type="number"]').forEach((el) => this.enhance(el));
+        if (node.matches?.(sel)) this.enhance(node);
+        node.querySelectorAll?.(sel).forEach((el) => this.enhance(el));
       }
     });
     obs.observe(root, { childList: true, subtree: true });
@@ -11082,28 +11186,46 @@ class NumberControl {
     return t.includes(".") ? t.split(".")[1].length : 0;
   }
 
+  // 置き換えた欄の要素は、欄と同じ document（別ウィンドウに出したパネルならそのウィンドウ）に作る
+  static make(doc, tag, cls, attrs = {}) {
+    const el = doc.createElement(tag);
+    el.className = cls;
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  }
+
   static enhance(src) {
     if (src.dataset.numctl || src.closest(".numctl")) return;
     src.dataset.numctl = "1";
     const cfg = USER_SETTINGS.numberControl;
-    const box = h("div", { class: "numctl" });
+    const fromMinMax = !!cfg.includeRanges;
+    const doc = src.ownerDocument;
+    const box = this.make(doc, "div", "numctl");
     src.replaceWith(box);
     src.classList.add("numctl-src");
-    const minus = h("button", { type: "button", class: "numctl-step dec", text: "−", "aria-label": "減らす" });
-    const plus = h("button", { type: "button", class: "numctl-step inc", text: "+", "aria-label": "増やす" });
-    const range = h("input", { type: "range", class: "numctl-range", tabindex: "-1" });
+    const label = src.getAttribute("aria-label") || "";
+    const minus = this.make(doc, "button", "numctl-step dec", { type: "button", "aria-label": label ? `${label}を減らす` : "減らす" });
+    minus.textContent = "−";
+    const plus = this.make(doc, "button", "numctl-step inc", { type: "button", "aria-label": label ? `${label}を増やす` : "増やす" });
+    plus.textContent = "+";
+    const range = this.make(doc, "input", "numctl-range", { type: "range", tabindex: "-1", "aria-hidden": "true" });
     range.dataset.numctl = "1";
-    const val = h("button", { type: "button", class: "numctl-val", title: "クリックして数値を入力" });
+    const val = this.make(doc, "button", "numctl-val", { type: "button", title: "クリックして数値を入力" });
+    if (label) val.setAttribute("aria-label", `${label}（押すと入力できます）`);
     box.append(src, minus, range, plus, val);
 
     const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
     const read = () => proto.get.call(src);
-    const bounds = () => ({
-      min: this.num(src.getAttribute("min")), max: this.num(src.getAttribute("max")),
-      smin: this.num(src.dataset.sliderMin) ?? this.num(src.getAttribute("min")),
-      smax: this.num(src.dataset.sliderMax) ?? this.num(src.getAttribute("max")),
-      step: this.num(src.getAttribute("step")) || 1,
-    });
+    const bounds = () => {
+      const min = this.num(src.getAttribute("min"));
+      const max = this.num(src.getAttribute("max"));
+      return {
+        min, max,
+        smin: this.num(src.dataset.sliderMin) ?? (fromMinMax ? min : null),
+        smax: this.num(src.dataset.sliderMax) ?? (fromMinMax ? max : null),
+        step: this.num(src.getAttribute("step")) || 1,
+      };
+    };
     const sync = () => {
       const b = bounds();
       const v = this.num(read());
@@ -11132,28 +11254,43 @@ class NumberControl {
       src.dispatchEvent(new Event("change", { bubbles: true }));
     };
     Object.defineProperty(src, "value", { configurable: true, get: read, set: (v) => { proto.set.call(src, v); sync(); } });
-    new MutationObserver(sync).observe(src, { attributes: true, attributeFilter: ["min", "max", "step", "disabled", "placeholder"] });
+    new MutationObserver(sync).observe(src, { attributes: true, attributeFilter: ["min", "max", "step", "disabled", "placeholder", "data-slider-min", "data-slider-max"] });
 
     const bump = (dir) => {
       const b = bounds();
       const cur = this.num(read()) ?? this.num(String(src.placeholder || "").match(/-?\d+(\.\d+)?/)?.[0]) ?? b.smin ?? b.min ?? 0;
       commit(Math.round((cur + dir * b.step) / b.step) * b.step);
     };
+    const win = doc.defaultView || window;
     for (const [btn, dir] of [[minus, -1], [plus, 1]]) {
       let timer = null;
-      const stop = () => { clearTimeout(timer); clearInterval(timer); timer = null; };
+      // ボタンの外で指を離したり、ウィンドウが切り替わったりしても、繰り返しが止まらなくならないようにする
+      const stop = () => {
+        clearTimeout(timer); clearInterval(timer); timer = null;
+        win.removeEventListener("pointerup", stop);
+        win.removeEventListener("pointercancel", stop);
+        win.removeEventListener("blur", stop);
+      };
+      const repeat = () => { if (!box.isConnected || src.disabled) stop(); else bump(dir); };
       btn.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         e.preventDefault();
+        stop();
+        win.addEventListener("pointerup", stop);
+        win.addEventListener("pointercancel", stop);
+        win.addEventListener("blur", stop);
         bump(dir);
-        timer = setTimeout(() => { timer = setInterval(() => bump(dir), cfg.repeatMs); }, cfg.repeatDelayMs);
+        timer = setTimeout(() => { timer = setInterval(repeat, cfg.repeatMs); }, cfg.repeatDelayMs);
       });
       ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => btn.addEventListener(ev, stop));
+      btn.addEventListener("click", (e) => e.preventDefault());
       btn.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); bump(dir); } });
     }
     range.addEventListener("input", () => commit(Number(range.value)));
-    val.addEventListener("click", () => {
-      const edit = h("input", { type: "text", class: "numctl-edit", inputmode: "decimal", value: read(), "aria-label": "数値を入力" });
+    val.addEventListener("click", (e) => {
+      e.preventDefault();
+      const edit = this.make(doc, "input", "numctl-edit", { type: "text", inputmode: "decimal", "aria-label": `${label || "数値"}を入力` });
+      edit.value = read();
       let done = false;
       const finish = (ok) => {
         if (done) return;
@@ -11166,10 +11303,10 @@ class NumberControl {
         }
         sync();
       };
-      edit.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") { e.preventDefault(); finish(true); }
-        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
-        else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); finish(true); bump(e.key === "ArrowUp" ? 1 : -1); }
+      edit.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+        else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+        else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") { ev.preventDefault(); finish(true); bump(ev.key === "ArrowUp" ? 1 : -1); }
       });
       edit.addEventListener("blur", () => finish(true));
       val.replaceWith(edit);
