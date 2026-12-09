@@ -2606,6 +2606,8 @@ Output ONLY one JSON object, with no explanation and no markdown. Write every va
   ],
   characterPattern: /\s\(.+\)$/,
   loraPattern: /<lora:([^:>]+)(?::([-\d.]+))?[^>]*>/gi,
+  // 生成情報の読み方（shared/js/PromptParser.js）。Hires も読み、LoRA タグは抜くだけにする
+  promptParser: { hires: true, plainLoraSplit: true },
   nameMap: {
     samplers: {
       "Euler a": "euler_ancestral", "Euler": "euler", "LMS": "lms", "Heun": "heun", "DPM2": "dpm_2", "DPM2 a": "dpm_2_ancestral",
@@ -3914,7 +3916,7 @@ class TemplateBuilder {
   }
 }
 
-// ===== METADATA =====
+// ===== METADATA (GENERATION INFO IN PNG / JPEG / WEBP) =====
 class MetaReader {
   static async read(file) {
     const buffer = await file.arrayBuffer();
@@ -3922,7 +3924,7 @@ class MetaReader {
     const chunks = await this.pngChunks(buffer);
     if (typeof chunks.parameters === "string") meta = { ...PromptParser.parseA1111(chunks.parameters), raw: chunks.parameters };
     else if (typeof chunks.prompt === "string") {
-      try { meta = PromptParser.parseComfy(JSON.parse(chunks.prompt)); } catch (e) { console.debug('[Stillmange] MetaReader.js: 無視したエラー', e); }
+      try { meta = PromptParser.parseComfy(JSON.parse(chunks.prompt)); } catch (e) { console.debug('[Still] MetaReader.js: 無視したエラー', e); }
     }
     if (!meta) {
       const text = this.userComment(new Uint8Array(buffer));
@@ -3933,8 +3935,7 @@ class MetaReader {
 
   static async pngChunks(buffer) {
     const bytes = new Uint8Array(buffer);
-    const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-    if (!signature.every((b, i) => bytes[i] === b)) return {};
+    if (!PngText.isPng(bytes)) return {};
     const view = new DataView(buffer);
     const out = {};
     let pos = 8;
@@ -3966,12 +3967,6 @@ class MetaReader {
     return { key, text: new TextDecoder("utf-8").decode(compressed ? await this.inflate(body) : body) };
   }
 
-  static latin1(bytes) {
-    let s = "";
-    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    return s;
-  }
-
   static async inflate(bytes) {
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
     return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -3989,21 +3984,36 @@ class MetaReader {
     }
     return null;
   }
+
+  static latin1(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return s;
+  }
 }
 
+// ===== 生成情報（A1111 の parameters 文・ComfyUI のワークフロー）を読む（Still アプリ共通） =====
+// アプリごとの違いは USER_SETTINGS.promptParser で切り替える（無ければどちらも false）。
+//   hires          … true なら「Hires upscale」などを settings.hires / hrScale / hrUpscaler / hrDenoise / hrSteps に読む（Stillmange）
+//   plainLoraSplit … true ならプロンプトから LoRA タグを抜くだけで整えない（LoraTags を持たない Stillmange）
 class PromptParser {
   static empty() {
-    return { format: "none", prompt: "", negative: "", seed: null, model: "", vae: "", loras: [], settings: {}, width: null, height: null };
+    return { format: "none", prompt: "", negative: "", seed: null, model: "", modelHash: "", vae: "", modules: [], loras: [], settings: {}, width: null, height: null, raw: "" };
   }
 
+  // プロンプトから <lora:名前:重み> を抜き出す（整えはしない）
   static extractLoras(prompt) {
     const loras = [];
     const re = new RegExp(USER_SETTINGS.loraPattern.source, "gi");
-    const text = prompt.replace(re, (m, name, weight) => {
+    const text = String(prompt || "").replace(re, (m, name, weight) => {
       loras.push({ name: name.trim(), weight: weight === undefined ? 1 : Number(weight), on: true });
       return "";
     });
     return { text, loras };
+  }
+
+  static splitLoras(prompt) {
+    return USER_SETTINGS.promptParser?.plainLoraSplit ? this.extractLoras(prompt) : LoraTags.extract(prompt);
   }
 
   static parseA1111(raw) {
@@ -4026,25 +4036,29 @@ class PromptParser {
       if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
       if (m[1].trim()) extra[m[1].trim()] = v;
     }
-    const { text, loras } = this.extractLoras(prompt.join("\n").trim());
+    const { text, loras } = this.splitLoras(prompt.join("\n").trim());
     meta.prompt = text;
     meta.loras = loras;
     meta.negative = negative.join("\n").trim();
     meta.seed = /^-?\d+$/.test(extra.Seed || "") ? Number(extra.Seed) : null;
     meta.model = extra.Model || "";
+    meta.modelHash = extra["Model hash"] || "";
     meta.vae = extra.VAE || "";
+    // Forge Neo は追加の VAE・Text Encoder を「Module 1: 名前, Module 2: 名前」で書く
+    meta.modules = Object.keys(extra).filter((k) => /^Module \d+$/.test(k)).sort((a, b) => parseInt(a.slice(7)) - parseInt(b.slice(7))).map((k) => extra[k]).filter(Boolean);
     if (extra.Size) [meta.width, meta.height] = extra.Size.split("x").map(Number);
     const s = meta.settings;
     let sampler = extra.Sampler || "";
     let scheduler = extra["Schedule type"] || "";
-    const combined = sampler.match(USER_SETTINGS.nameMap.combinedScheduler);
-    if (combined && !scheduler) { scheduler = combined[1]; sampler = sampler.replace(USER_SETTINGS.nameMap.combinedScheduler, ""); }
+    const combinedRe = USER_SETTINGS.combinedScheduler || USER_SETTINGS.nameMap?.combinedScheduler;
+    const combined = combinedRe && sampler.match(combinedRe);
+    if (combined && !scheduler) { scheduler = combined[1]; sampler = sampler.replace(combinedRe, ""); }
     if (sampler) s.sampler = sampler;
     if (scheduler) s.scheduler = scheduler;
     if (extra.Steps) s.steps = Number(extra.Steps);
     if (extra["CFG scale"]) s.cfg = Number(extra["CFG scale"]);
     if (extra["Clip skip"]) s.clipSkip = Number(extra["Clip skip"]);
-    if (extra["Hires upscale"]) {
+    if (USER_SETTINGS.promptParser?.hires && extra["Hires upscale"]) {
       s.hires = true;
       s.hrScale = Number(extra["Hires upscale"]);
       if (extra["Hires upscaler"]) s.hrUpscaler = extra["Hires upscaler"];
@@ -4083,14 +4097,14 @@ class PromptParser {
       }
       if (typeof inp.ckpt_name === "string" && !meta.model) meta.model = inp.ckpt_name;
       if (typeof inp.vae_name === "string" && !meta.vae) meta.vae = inp.vae_name;
-      if (typeof inp.lora_name === "string") meta.loras.push({ name: inp.lora_name, weight: Number(inp.strength_model ?? 1), on: true });
+      if (typeof inp.lora_name === "string") meta.loras.push({ name: inp.lora_name, weight: Number(inp.strength_model ?? 1) });
       for (const v of Object.values(inp)) {
-        if (v && typeof v === "object" && !Array.isArray(v) && typeof v.lora === "string" && v.on !== false) meta.loras.push({ name: v.lora, weight: Number(v.strength ?? 1), on: true });
+        if (v && typeof v === "object" && !Array.isArray(v) && typeof v.lora === "string" && v.on !== false) meta.loras.push({ name: v.lora, weight: Number(v.strength ?? 1) });
       }
       if (typeof inp.stop_at_clip_layer === "number") meta.settings.clipSkip = Math.abs(inp.stop_at_clip_layer);
       if (Number.isInteger(inp.width) && Number.isInteger(inp.height) && !meta.width) { meta.width = inp.width; meta.height = inp.height; }
     }
-    const { text, loras } = this.extractLoras(meta.prompt);
+    const { text, loras } = this.splitLoras(meta.prompt);
     meta.prompt = text;
     meta.loras.push(...loras);
     return meta;
@@ -5016,7 +5030,22 @@ class Infotext {
     return /[,:"\n]/.test(s) ? JSON.stringify(s) : s;
   }
 
-  static build({ prompt, negative, loras, settings, seed, width, height, model, vae }) {
+  static build(img, common) {
+    const s = img.settings || {};
+    const lines = [img.prompt];
+    if ((img.negative || "").trim()) lines.push(`Negative prompt: ${img.negative.trim()}`);
+    const params = [
+      ["Steps", s.steps], ["Sampler", s.sampler], ["Schedule type", s.scheduler], ["CFG scale", s.cfg],
+      ["Seed", img.seed], ["Size", `${img.width}x${img.height}`],
+      ["Model", this.displayName(common.model) || null], ["VAE", USER_SETTINGS.autoValues.includes(common.vae || "") ? null : this.displayName(common.vae)],
+      ["Clip skip", Number(s.clipSkip) > 1 ? s.clipSkip : null],
+    ].filter(([, v]) => v !== null && v !== undefined && v !== "");
+    lines.push(params.map(([k, v]) => `${k}: ${this.value(v)}`).join(", "));
+    return lines.join("\n");
+  }
+
+  // 生成した画像の情報から parameters 文を作る（LoRA タグ・Hires・Lora hashes も書く。Stillmange が使う）
+  static buildFrom({ prompt, negative, loras, settings, seed, width, height, model, vae }) {
     const s = settings || {};
     const used = (loras || []).filter((l) => l.name && l.on !== false);
     const loraTags = used.map((l) => `<lora:${this.displayName(l.name)}:${Number(l.weight ?? 1)}>`);
@@ -5134,12 +5163,12 @@ class LooseJson {
   static objectsIn(text) {
     const out = [];
     for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
-      let depth = 0, inStr = false, quote = "", esc = false, end = -1;
+      let depth = 0, inStr = false, quote = "", escd = false, end = -1;
       for (let i = start; i < text.length; i++) {
         const ch = text[i];
         if (inStr) {
-          if (esc) esc = false;
-          else if (ch === "\\") esc = true;
+          if (escd) escd = false;
+          else if (ch === "\\") escd = true;
           else if (ch === quote) inStr = false;
           continue;
         }
@@ -5154,7 +5183,7 @@ class LooseJson {
   }
 
   static repair(s) {
-    let t = s.replace(/[\u201c\u201d\u201e\u2033]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/\uff1a/g, ":").replace(/\uff0c(?=\s*")/g, ",");
+    let t = s.replace(/[“”„″]/g, '"').replace(/[‘’]/g, "'").replace(/：/g, ":").replace(/，(?=\s*")/g, ",");
     t = t.replace(/,\s*([}\]])/g, "$1");
     if (!t.includes('"') && t.includes("'")) t = t.replace(/'/g, '"');
     t = t.replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, '$1"$2":');
@@ -5162,21 +5191,22 @@ class LooseJson {
   }
 
   static close(s) {
-    let inStr = false, esc = false, depth = 0;
+    let inStr = false, escd = false;
+    const stack = [];
     for (const ch of s) {
-      if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; continue; }
+      if (inStr) { if (escd) escd = false; else if (ch === "\\") escd = true; else if (ch === '"') inStr = false; continue; }
       if (ch === '"') inStr = true;
-      else if (ch === "{" || ch === "[") depth++;
-      else if (ch === "}" || ch === "]") depth--;
+      else if (ch === "{" || ch === "[") stack.push(ch);
+      else if (ch === "}" || ch === "]") stack.pop();
     }
     let t = s.replace(/,\s*$/, "");
     if (inStr) t += '"';
     t = t.replace(/,\s*"[^"]*"?\s*:?\s*$/, "");
-    return t + "}".repeat(Math.max(0, depth));
+    return t + stack.reverse().map((c) => (c === "{" ? "}" : "]")).join("");
   }
 
   static candidates(text, { allowClose = true } = {}) {
-    const cleaned = String(text || "").replace(/```(?:json)?/gi, "").replace(/[\u201c\u201d\u201e\u2033]/g, '"');
+    const cleaned = String(text || "").replace(/```(?:json)?/gi, "").replace(/[“”„″]/g, '"');
     const found = [];
     for (const chunk of this.objectsIn(cleaned).reverse()) {
       const attempts = [chunk, this.repair(chunk)];
@@ -5185,7 +5215,7 @@ class LooseJson {
         try {
           const obj = JSON.parse(attempt);
           if (obj && typeof obj === "object" && !Array.isArray(obj)) { found.push(obj); break; }
-        } catch (e) { console.debug('[Stillmange] LooseJson.js: 無視したエラー', e); }
+        } catch (e) { console.debug('[Still] LooseJson.js: 無視したエラー', e); }
       }
     }
     return found;
@@ -13169,7 +13199,7 @@ class AppShare {
     }
     const c = this.doc.common;
     const prompt = USER_SETTINGS.genres.map((g) => String(c.prompt[g.key] || "").trim()).filter(Boolean).join(", ");
-    return Infotext.build({
+    return Infotext.buildFrom({
       prompt, negative: c.negative, loras: c.loras, settings: { ...USER_SETTINGS.defaultSettings, ...c.settings, seed: -1 },
       width: pg.w, height: pg.h, model: c.model, vae: c.vae,
     });
@@ -13191,7 +13221,7 @@ class AppShare {
     if (!meta) return "";
     if (meta.raw) return meta.raw;
     if (!meta.prompt) return "";
-    return Infotext.build({
+    return Infotext.buildFrom({
       prompt: meta.prompt, negative: meta.negative, loras: meta.loras, settings: meta.settings || {},
       seed: meta.seed, width: meta.width || item.w, height: meta.height || item.h, model: meta.model, vae: meta.vae,
     });
@@ -13201,7 +13231,7 @@ class AppShare {
     const item = entry.dropped ? this.doc.library.find((l) => l.id === entry.source) : null;
     if (item?.meta?.raw) return item.meta.raw;
     const meta = item?.meta;
-    return Infotext.build({
+    return Infotext.buildFrom({
       prompt: entry.prompt, negative: entry.negative, loras: entry.loras, settings: entry.settings || {},
       seed: entry.seed ?? meta?.seed, width: entry.w, height: entry.h,
       model: entry.model || meta?.model || this.doc.common.model, vae: meta?.vae || this.doc.common.vae,
