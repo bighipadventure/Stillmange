@@ -22,8 +22,8 @@
 --accent: #1b1b1b;
 --accent-hover: #3a3a3a;
 --on-accent: #ffffff;
---primary: #0096fa;
---primary-hover: #0a84d6;
+--primary: #0077cc;
+--primary-hover: #0065ad;
 --on-primary: #ffffff;
 --accent-text: #1b1b1b;
 --accent-soft: #e2e2e2;
@@ -74,8 +74,8 @@ box-sizing: border-box;
 --control-hover: rgba(255, 255, 255, .16);
 --accent: #f1f1f1;
 --accent-hover: #ffffff;
---primary: #0096fa;
---primary-hover: #33aaff;
+--primary: #0077cc;
+--primary-hover: #0065ad;
 --on-primary: #ffffff;
 --on-accent: #111111;
 --accent-text: #f1f1f1;
@@ -874,7 +874,7 @@ font: inherit; font-size: 13px; cursor: pointer;
             <input type="file" id="lib-input" multiple accept="image/png,image/jpeg,image/webp" aria-label="ベースにする画像を選ぶ">
             <img id="lib-preview" alt="★ ベースの画像" hidden>
             <span class="lib-preview-name" id="lib-preview-name" hidden></span>
-            <span class="hint"><strong>ベースにする画像をここにドロップ（複数可）</strong>コマが空のまま「③ 実行」を押すと、文章AIが画像からストーリーを作り、画像をコマに配置して、残りのコマを生成します</span>
+            <span class="hint"><strong>ベースにする画像をここにドロップ（複数可）</strong>コマが空のまま「③ 生成」を押すと、文章AIが画像からストーリーを作り、画像をコマに配置して、残りのコマを生成します</span>
           </label>
           <div class="lib-grid" id="lib-grid"></div>
           <p class="note" id="lib-note">★ の画像がストーリーの主軸（ベース）です。最初に入れた画像が自動でベースになり、☆ を押すと変えられます。ほかの画像は同じ話の別の場面に使います。好きなコマへドラッグすると、そのコマに固定できます。</p>
@@ -968,7 +968,7 @@ font: inherit; font-size: 13px; cursor: pointer;
     <div class="side-foot">
       <div class="run-row">
         <select id="run-target" aria-label="生成するコマ"></select>
-        <button class="run big" id="run">③ 実行</button>
+        <button class="run big" id="run" title="Ctrl+Enter でも始められます">③ 生成</button>
       </div>
       <label class="check" title="画像が入っているコマは生成しません"><input type="checkbox" id="skip-filled"> 画像があるコマは飛ばす</label>
       <label class="check" title="「生成したい内容」があるコマは、文章AIでプロンプトを作ってから生成します"><input type="checkbox" id="use-llm"> プロンプトを文章AIで作る</label>
@@ -996,7 +996,7 @@ font: inherit; font-size: 13px; cursor: pointer;
           <div class="progress" role="progressbar" aria-label="進み具合" aria-valuemin="0" aria-valuemax="100" id="progress"><div id="progress-bar"></div></div>
           <span class="overall-pct" id="progress-pct">0%</span>
         </div>
-        <button class="danger mini" id="cancel" hidden>中止する</button>
+        <button class="danger mini" id="cancel" hidden>中止</button>
         <button class="primary status-share" id="post-share" title="漫画ページを1枚目、各コマの画像を2枚目以降の差分として Prompt Reel の投稿画面に渡します">Prompt Reel に投稿</button>
       </div>
     </div>
@@ -1011,7 +1011,7 @@ font: inherit; font-size: 13px; cursor: pointer;
         <label class="img-fade-range" title="選んだものを薄くして、コマ割りと吹き出しを調整しやすくします（書き出し・投稿には影響しません）"><span id="img-opacity-label">濃さ（%）</span><input type="range" id="img-opacity" min="0" max="100" step="5" aria-label="濃さ"></label>
       </div>
       <div class="stage-out">
-      <button id="save-project" title="作業中のプロジェクトを JSON ファイルに保存します（「開く」で続きから作業できます）">作業データを保存（JSON）</button>
+      <button id="save-project" title="作業中のプロジェクトを JSON ファイルに保存します（「開く」で続きから作業できます）">作業を保存（JSON）</button>
       <button id="export-png" title="できあがったページを PNG 画像で書き出します">ページを画像で書き出す（PNG）</button>
       </div>
     </div>
@@ -1073,13 +1073,13 @@ font: inherit; font-size: 13px; cursor: pointer;
       <ol class="help-steps">
         <li><b>ベースにする画像を入れる</b> … 左上「① ベースにする画像」に、生成済みの画像をドロップします（複数可）。最初に入れた画像が <b>★ ベース（ストーリーの主軸）</b> になります。☆ を押すとベースを変えられ、✕ で外せます。同じ画像は二重に入りません。</li>
         <li><b>コマ割りを選ぶ</b> … 「② コマ割りテンプレート」から好きな形を選びます。</li>
-        <li><b>「③ 実行」を押す</b> … コマは空のままでOK。文章AIが画像のプロンプトをジャンル分けし、画像そのものとプロンプトの両方からストーリーを考え、画像を合うコマに配置して、残りのコマだけを生成します。</li>
+        <li><b>「③ 生成」を押す</b> … コマは空のままでOK。文章AIが画像のプロンプトをジャンル分けし、画像そのものとプロンプトの両方からストーリーを考え、画像を合うコマに配置して、残りのコマだけを生成します。</li>
       </ol>
     </section>
     <section class="help-sec">
       <h3><span class="no">2</span>コマの内容を自分で決める</h3>
       <ul>
-        <li>右の「このコマ」タブのコマ一覧で、各コマの「生成したい内容」を日本語で書けます（例: パンを咥えて走る少女）。空欄のコマは、実行時にAIが考えます。</li>
+        <li>右の「このコマ」タブのコマ一覧で、各コマの「生成したい内容」を日本語で書けます（例: パンを咥えて走る少女）。空欄のコマは、生成時にAIが考えます。</li>
         <li>ベースの画像を好きなコマへ直接ドラッグすると、そのコマに固定して使います。</li>
         <li>全コマで使うモデルやプロンプトは「全コマ共通」タブで設定します。</li>
       </ul>
@@ -1122,7 +1122,7 @@ font: inherit; font-size: 13px; cursor: pointer;
     <section class="help-sec">
       <h3><span class="no">7</span>保存・書き出し・投稿</h3>
       <ul>
-        <li>プレビューの下の「作業データを保存（JSON）」で作業中のデータを保存し、上の「開く」で続きから。「ページを画像で書き出す（PNG）」で1ページの画像に。</li>
+        <li>プレビューの下の「作業を保存（JSON）」で作業中のデータを保存し、上の「開く」で続きから。「ページを画像で書き出す（PNG）」で1ページの画像に。</li>
         <li>生成後に微調整するときは、プレビューの下で「生成画像を薄く」か「コマ・吹き出しを薄く」を選んでバーで濃さを変えるか、「画像を隠す」で画像を隠します（隠しているときは、コマと吹き出しを透過せずに表示します）。書き出し・投稿には影響しません。</li>
         <li>上の進み具合バーの右下にある「Prompt Reel に投稿」で、ページを1枚目、各コマの画像を差分として投稿画面へ渡します。投稿画面には、タグ「Stillmange」が最初から付いています。</li>
         <li>ショートカット: <kbd>Ctrl</kbd>+<kbd>Z</kbd> 戻る ／ <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> やり直す ／ <kbd>Delete</kbd> 削除</li>
@@ -1134,11 +1134,11 @@ font: inherit; font-size: 13px; cursor: pointer;
         <li>左上「① ベースにする画像」には、★ベースの画像を元の縦横比のまま大きく表示し、その下に読み込んだ画像を正方形のサムネイルで並べます。</li>
         <li><b>いちばん手軽な使い方</b>: 左上の「① ベースにする画像」に画像をドロップ（または <kbd>Ctrl</kbd>+<kbd>V</kbd> で貼り付け）して、右の「MOSS」タブを開き、左下の「③ MOSSで生成」を押します。文章AIが空欄の部分（ストーリー・コマ割り・各コマの内容・字コンテ・セリフ・英語の説明）だけを考えてから、MOSS-Image で1ページを生成します。「コマ割り」「コマの内容」「セリフ・文字」はそれぞれ、おまかせにするかをスイッチで選べます。</li>
         <li>「キャラクター指定」（MOSS タブの「紙面と画風」、全コマ共通タブ）に、生成したい人物の名前と見た目・服装・性格などを書くと、その人物で漫画を作ります。1人目が主人公で、「＋ 登場人物を追加」で増やし、✖ で外せます。日本語でOKです。</li>
-        <li>「漫画を再現する」をオンにして★ベースに漫画のページを入れると、文章AIがコマ割り・各コマの絵・セリフ（文字と位置）を読み取り、同じページを描き直します（MOSS タブでは「③ MOSSで生成」、全コマ共通タブでオンにしたときは「③ 実行」）。キャラクター指定があれば、その人物に置き換えます。画像を読める文章AIが必要です。</li>
+        <li>「漫画を再現する」をオンにして★ベースに漫画のページを入れると、文章AIがコマ割り・各コマの絵・セリフ（文字と位置）を読み取り、同じページを描き直します（MOSS タブでは「③ MOSSで生成」、全コマ共通タブでオンにしたときは「③ 生成」）。キャラクター指定があれば、その人物に置き換えます。画像を読める文章AIが必要です。</li>
         <li>コマ割りテンプレートは全92種類です。「テンプレート」の欄で、コマ数・斜め・演出などに絞り込めます。サムネイルにマウスを乗せると、向いている場面が出ます。</li>
         <li>「コマ」を「なし（1枚絵）」にすると、ページ全体を1枚の絵として生成します（ポスター・CDジャケット風など）。「1枚絵の種類」でポスター・映画ポスター・雑誌の表紙・CDジャケット・小説の表紙・イラストを選ぶと、文章AIがタイトル・キャッチコピー・クレジットなどの文字も考えます。用紙は B5・A4・A3・正方形・カスタム（幅と高さを自由に）から選べます。</li>
         <li>セリフは「MOSS」タブの「セリフ・文字（コマごと）」で、コマごとに追加・編集できます。種類（吹き出し・叫び・心の声・ナレーション・効果音・枠なしテキスト・タイトル・キャッチコピー・クレジット・ラベル）、書体（筆文字も）、色、縦書き / 横書き、大きさ、位置（おまかせ・右上など・ドラッグした位置）を決められます。</li>
-        <li>右の「MOSS」タブを開いているあいだは、左下のボタンが「③ MOSSで生成」になり、ページ全体を1枚で生成します（接続先は SD WebUI（Forge Neo）＋ MOSS-Image 拡張機能）。「このコマ」「全コマ共通」タブに切り替えると、コマごとの生成（③ 実行）に戻ります。</li>
+        <li>右の「MOSS」タブを開いているあいだは、左下のボタンが「③ MOSSで生成」になり、ページ全体を1枚で生成します（接続先は SD WebUI（Forge Neo）＋ MOSS-Image 拡張機能）。「このコマ」「全コマ共通」タブに切り替えると、コマごとの生成（③ 生成）に戻ります。</li>
         <li>コマの形・位置、吹き出しのセリフ（縦書き / 横書き・書体・形）、各コマの「生成したい内容」と画風が、そのまま MOSS 用のレイアウトJSON（bbox 付き）になります。英語の説明は文章AIが書きます。</li>
         <li>Checkpoint・Text Encoder・VAE・LoRA は MOSS 専用に選びます。SD WebUI につながったとき、空欄なら Forge で選んでいるもの（または名前に moss を含むもの）を自動で入れます。LoRA は一覧から選び、「moss を含むものだけ」で絞り込めます。</li>
         <li>文字は「MOSSが描く」か「アプリで重ねる」を選べます。生成した画像はそのまま表示・書き出し・投稿します（「アプリで重ねる」や「コマの外側を塗る」をオンにしたときだけ、Stillmange で文字の重ね描き・塗りつぶしをします）。</li>
@@ -2104,7 +2104,7 @@ hiddenPanel: "コマ {n}（{list}）",
 hiddenNames: { prompt: "プロンプト", negative: "ネガティブ", loras: "LoRA", settings: "生成設定" },
 showAll: "すべて表示",
 moreTitle: "コマの形の編集・細かいプロンプト・生成設定・字コンテ・MOSS なども出します",
-pasted: "貼り付けた画像を★ベースにしました。左下の「③ 実行」で生成できます。",
+pasted: "貼り付けた画像を★ベースにしました。左下の「③ 生成」で生成できます。",
 },
 easy: {
 title: "かんたん作成（画像を入れて押すだけ）",
@@ -2335,7 +2335,7 @@ messages: {
 switchLabel: "漫画を再現する",
 switchTitle: "★ベースの漫画のページを文章AIが読み取り、同じコマ割り・内容・セリフで描き直します",
 note: "★ベースに漫画のページを入れてオンにすると、文章AIがコマ割り・各コマの絵・セリフ（文字と位置）を読み取り、同じページを描き直します。「キャラクター指定」があれば、その人物に置き換えます。オンのあいだは上の「おまかせ」スイッチは使いません。画像を読める文章AIが必要です。",
-commonNote: "オンのとき「③ 実行」を押すと、まず★ベースの漫画のページを文章AIが読み取り、コマ割り・各コマの内容・セリフを写してから、各コマを生成します（一度読み取ったページは読み取り直しません。もう一度読むときは「読み取り直す」）。",
+commonNote: "オンのとき「③ 生成」を押すと、まず★ベースの漫画のページを文章AIが読み取り、コマ割り・各コマの内容・セリフを写してから、各コマを生成します（一度読み取ったページは読み取り直しません。もう一度読むときは「読み取り直す」）。",
 reread: "読み取り直す",
 needVision: "漫画の再現には、画像を読める文章AIが必要です（「設定」→「文章AI」で画像対応のモデルを選び、「ベースの画像もAIに見せる」をオンにしてください）。",
 needImage: "再現する漫画のページを★ベースに入れてください（貼り付け・ドロップ）。",
@@ -2720,6 +2720,7 @@ splitFailed: "このコマは分割できませんでした。",
 templateApplied: "テンプレート「{name}」にしました。前のコマの内容は、読む順に引き継いでいます。",
 noPanels: "コマがありません。テンプレートを選んでください。",
 noTargets: "生成するコマがありません。",
+needImageAi: "画像AI（{name}）につながらないため、生成を始めませんでした。{why}",
 needModelComfy: "ComfyUI ではモデル（チェックポイント）の指定が必要です。「全コマ共通」か「このコマ」でモデルを選んでください。",
 generating: "コマ {n} を生成しています… ({i}/{total})",
 genDone: "生成が終わりました（{ok} コマ）。",
@@ -2926,7 +2927,10 @@ img.src = url;
 });
 }
 class AppDialog {
-static labels = { ok: "OK", cancel: "キャンセル" };
+static labels = {
+ok: "OK", cancel: "キャンセル", remove: "削除する", discard: "破棄する", replace: "置き換える", reset: "初期値に戻す",
+clear: "外す", redo: "作り直す", start: "新しく始める", load: "読み込む", set: "設定する", add: "追加で作る", download: "ダウンロードする",
+};
 static alert(message, opts = {}) {
 return AppDialog.open({ kind: "alert", message, ...opts }).then(() => undefined);
 }
@@ -3432,6 +3436,20 @@ this.base = await this.signature();
 this.last = null;
 if (this.dbh) await this.commit(this.offers);
 this.key = ResumeWork.newKey();
+}).catch((e) => this.log(e));
+return this.queue;
+}
+async keep() {
+await this.ready;
+if (!this.on || !this.dbh || !(await this.changed())) return false;
+return (await this.save()) && this.records.some((r) => r.key === this.key);
+}
+next() {
+this.queue = this.queue.then(async () => {
+this.base = await this.signature();
+this.last = null;
+this.key = ResumeWork.newKey();
+this.showBar();
 }).catch((e) => this.log(e));
 return this.queue;
 }
@@ -7300,6 +7318,7 @@ const app = this.app;
 const m = app.doc.moss;
 const problem = this.preflight(mode);
 if (problem) { app.status(problem, true); return; }
+if (!(await app.imageReady())) return;
 if (!m.enabled) {
 app.commit(() => { m.enabled = true; });
 app.updateRunUi();
@@ -8808,7 +8827,7 @@ const hidden = order.map((p, i) => [i + 1, this.app.hiddenUsed("panel", p)]).fil
 return h("div", { class: "insp-sec" },
 this.hiddenNote(hidden),
 h("h3", { class: "insp-title", text: `このページのコマ（${order.length}）` }),
-h("p", { class: "note", text: "空欄のコマは、実行するとAIがストーリーに合わせて内容を考えます。" }),
+h("p", { class: "note", text: "空欄のコマは、生成するとAIがストーリーに合わせて内容を考えます。" }),
 h("div", { class: "panel-list" }, rows));
 }
 hiddenNote(list) {
@@ -8917,7 +8936,7 @@ renderBaseNote(note, panel) {
 const base = PromptWriter.resolveBase(this.doc, panel);
 const fresh = panel.llmKey && panel.llmKey === PromptWriter.key(this.doc, panel, base);
 const parts = [base ? `ベース: ${base.kind === "lib" ? `素材「${base.item.name}」` : `コマ ${Layout.readingOrder(this.doc).indexOf(base.panel) + 1}`}` : "ベースなし（指示だけで作ります）"];
-if ((panel.instruction || "").trim()) parts.push(fresh ? "いまのプロンプトはこの指示から作ったものです" : "実行時に文章AIがプロンプトを作ります（左下の設定がオンのとき）");
+if ((panel.instruction || "").trim()) parts.push(fresh ? "いまのプロンプトはこの指示から作ったものです" : "生成時に文章AIがプロンプトを作ります（左下の設定がオンのとき）");
 note.textContent = parts.join("。");
 }
 storySection() {
@@ -9517,15 +9536,15 @@ h("p", { class: "note", text: USER_SETTINGS.moss.messages.captionNote }),
 MossLayout.isManga(doc) ? h("p", { class: "note", text: USER_SETTINGS.board.messages.note }) : null,
 MossLayout.isManga(doc) ? this.boardButtons({ moss: true }) : null,
 h("span", { class: "prop-label", text: "画風（英語）" }),
-this.mossText(cap.style, (v) => { cap.style = v; MossDirector.markEdited(cap, "style", null, v); app.moss.fieldsEdited(); }, { placeholder: "（実行時に文章AIが書きます）", "aria-label": "画風（英語）", "data-focus": "moss:style" }),
+this.mossText(cap.style, (v) => { cap.style = v; MossDirector.markEdited(cap, "style", null, v); app.moss.fieldsEdited(); }, { placeholder: "（生成時に文章AIが書きます）", "aria-label": "画風（英語）", "data-focus": "moss:style" }),
 h("span", { class: "prop-label", text: "登場人物と舞台（英語）" }),
-this.mossText(cap.summary, (v) => { cap.summary = v; MossDirector.markEdited(cap, "summary", null, v); app.moss.fieldsEdited(); }, { placeholder: "（実行時に文章AIが書きます）", "aria-label": "登場人物と舞台（英語）", "data-focus": "moss:summary" }));
+this.mossText(cap.summary, (v) => { cap.summary = v; MossDirector.markEdited(cap, "summary", null, v); app.moss.fieldsEdited(); }, { placeholder: "（生成時に文章AIが書きます）", "aria-label": "登場人物と舞台（英語）", "data-focus": "moss:summary" }));
 Layout.readingOrder(doc).forEach((p, i) => {
 sec.append(h("div", { class: "moss-panel" },
 h("div", { class: "g-head" }, h("span", { class: "g-name", text: MossLayout.isManga(doc) ? `コマ ${i + 1}` : "メインビジュアル" }), MossLayout.isManga(doc) ? h("span", { text: MossLayout.position(doc, p) }) : null),
 this.mossText(p.instruction, (v) => { p.instruction = v; app.moss.fieldsEdited(); }, { placeholder: "生成したい内容（日本語。空欄なら文章AIが考えます）", "aria-label": `コマ ${i + 1} で生成したい内容`, "data-focus": `minstr:${p.id}` }),
 MossLayout.isManga(doc) ? this.boardEditor(p, { moss: true }) : null,
-this.mossText(cap.panels[p.id], (v) => { cap.panels[p.id] = v; MossDirector.markEdited(cap, "panels", p.id, v); app.moss.fieldsEdited(); }, { placeholder: "英語の説明（実行時に文章AIが書きます）", "aria-label": `コマ ${i + 1} の英語の説明`, "data-focus": `mcap:${p.id}` })));
+this.mossText(cap.panels[p.id], (v) => { cap.panels[p.id] = v; MossDirector.markEdited(cap, "panels", p.id, v); app.moss.fieldsEdited(); }, { placeholder: "英語の説明（生成時に文章AIが書きます）", "aria-label": `コマ ${i + 1} の英語の説明`, "data-focus": `mcap:${p.id}` })));
 });
 return sec;
 }
@@ -9958,9 +9977,9 @@ item === Project.mainItem(this.doc)
 : h("button", { text: "☆ この画像をベースにする", onclick: () => this.setMain(item) }),
 h("button", { class: "danger", text: "この画像を外す", onclick: () => this.remove(item) })),
 h("div", { class: "row tag-sort-row" },
-h("span", { class: `tag-sort-state ${item.tagSort || ""}`, text: `ジャンル分け: ${item.genres ? (USER_SETTINGS.messages.tagSortState[item.tagSort] || "済み") : item.tagSort === "pending" ? USER_SETTINGS.messages.tagSortState.pending : item.tagSort === "error" ? USER_SETTINGS.messages.tagSortState.error : "まだ（実行すると文章AIが行います）"}`, title: item.tagSortError || "" }),
+h("span", { class: `tag-sort-state ${item.tagSort || ""}`, text: `ジャンル分け: ${item.genres ? (USER_SETTINGS.messages.tagSortState[item.tagSort] || "済み") : item.tagSort === "pending" ? USER_SETTINGS.messages.tagSortState.pending : item.tagSort === "error" ? USER_SETTINGS.messages.tagSortState.error : "まだ（生成すると文章AIが行います）"}`, title: item.tagSortError || "" }),
 h("button", { class: "mini", text: item.genres ? "文章AIでジャンル分けし直す" : "文章AIでジャンル分けする", disabled: item.tagSort === "pending" || !this.app.store.data.llm.model, title: this.app.store.data.llm.model ? "" : "設定で文章AIのモデルを選ぶと使えます", onclick: () => this.app.sortTags([item], { force: true }) })),
-h("p", { class: "note", text: item.genres ? "タグを押すと選択中のコマのそのジャンルに追加します。タグは右側の「このコマ」の欄へドラッグしても入れられます。分類が違うタグは、正しいジャンルの行へドラッグすると次から覚えます。" : "ジャンル分けは「③ 実行」を押したときに文章AIが行います。それまでは画像のプロンプトをそのまま使います。" }))),
+h("p", { class: "note", text: item.genres ? "タグを押すと選択中のコマのそのジャンルに追加します。タグは右側の「このコマ」の欄へドラッグしても入れられます。分類が違うタグは、正しいジャンルの行へドラッグすると次から覚えます。" : "ジャンル分けは「③ 生成」を押したときに文章AIが行います。それまでは画像のプロンプトをそのまま使います。" }))),
 rows,
 h("details", {}, h("summary", { text: "元のプロンプト" }), h("pre", { class: "preview-pre", text: meta.prompt || "-" })),
 );
@@ -9989,6 +10008,7 @@ this.abort = null;
 this.client = null;
 this.total = 0;
 this.finished = 0;
+this.ok = 0;
 this.progress = 0;
 this.forceLlm = new Set();
 this.timing = { llm: 0, image: 0, images: 0 };
@@ -10145,12 +10165,12 @@ this.finished++;
 this.progress = 0;
 this.app.afterRuntime({ inspector: true });
 }
-for (const id of batch) if (this.abort.signal.aborted && this.states.get(id)?.state !== "error") this.states.delete(id);
 }
 } catch (err) {
 if (err.name !== "AbortError") throw err;
 }
 const aborted = this.abort.signal.aborted;
+for (const [id, st] of [...this.states]) if (st.state !== "error") this.states.delete(id);
 await this.app.restoreImageVram({ quiet: true });
 for (const id of this.queue) this.states.delete(id);
 this.queue = [];
@@ -10177,7 +10197,7 @@ this.client?.interrupt();
 }
 overall() {
 if (!this.total) return 0;
-return Math.min(1, (this.finished + (this.busy ? this.progress : 0)) / this.total);
+return Math.min(1, (this.ok + (this.busy ? this.progress : 0)) / this.total);
 }
 }
 class SettingsView {
@@ -11329,7 +11349,7 @@ updateRunUi() {
 const moss = this.doc.moss?.enabled;
 $("cancel").hidden = !this.generator.busy && !this.llmBusy && !this.moss.busy;
 $("skip-filled").checked = !!this.store.data.ui.skipFilled;
-$("run").textContent = moss ? "③ MOSSで生成" : this.generator.busy ? "③ 実行（追加）" : "③ 実行";
+$("run").textContent = moss ? "③ MOSSで生成" : this.generator.busy ? "③ 生成（追加）" : "③ 生成";
 $("run").disabled = !!moss && this.moss.busy;
 $("run-target").disabled = !!moss;
 $("skip-filled").disabled = !!moss;
@@ -11864,6 +11884,13 @@ return el && el.matches?.("input, textarea, select") && !el.closest("#settings")
 onKey(e) {
 const typing = e.target.matches?.("input, textarea, select, [contenteditable]");
 const mod = e.ctrlKey || e.metaKey;
+if (mod && e.key === "Enter" && !e.isComposing && !PanelWindow.query("dialog[open]")) {
+e.preventDefault();
+e.target.blur?.();
+$("run").click();
+if (e.target.isConnected) e.target.focus?.({ preventScroll: true });
+return;
+}
 if (mod && !typing && e.key.toLowerCase() === "z") {
 e.preventDefault();
 if (e.shiftKey) this.redo(); else this.undo();
@@ -12076,9 +12103,10 @@ const result = await PromptWriter.write(this, panel, signal);
 const live = this.doc.panels.find((p) => p.id === panel.id);
 if (live) this.commit(() => PromptWriter.apply(live, result), { inspector: this.canvas.selectedId === live.id });
 }
-writeAndGenerate(panel) {
+async writeAndGenerate(panel) {
 if (!(panel.instruction || "").trim()) { this.status(USER_SETTINGS.messages.llmNoInstructionPanel, true); return; }
 if (!this.store.data.llm.model) { this.status(USER_SETTINGS.messages.needLlmModel, true); return; }
+if (!(await this.imageReady())) return;
 this.endEdit();
 panel.llmKey = "";
 this.generator.run([panel.id], { llm: [panel.id] });
@@ -12162,7 +12190,7 @@ if (!panels.length) { this.status(order.every((p) => StoryPlanner.showsMaterial(
 await this.runPanels(panels, { cast: true });
 }
 async reproducePage() {
-if (this.llmBusy) return false;
+if (this.llmBusy || !(await this.imageReady())) return false;
 const msg = USER_SETTINGS.reproduce.messages;
 this.llmBusy = true;
 this.updateRunUi();
@@ -12196,7 +12224,7 @@ if (!quiet) this.status(USER_SETTINGS.messages.vramRestoring);
 await this.client().restoreVram();
 }
 async runPanels(panels, { cast = false } = {}) {
-if (this.llmBusy || !panels.length) return;
+if (this.llmBusy || !panels.length || !(await this.imageReady())) return;
 this.endEdit();
 const needsLlm = this.store.data.llm.model && (this.doc.library.some((l) => !l.genres) || panels.some((p) => StoryPlanner.isBlank(p, this.doc) || this.generator.needsPrompt(p)));
 if (needsLlm) await this.freeImageVram();
@@ -12489,6 +12517,23 @@ pill.dataset.state = state === "ok" ? "ok" : state === "cors" ? "warn" : "down";
 setPill(pill, "画像AI", state === "ok" ? name : `${name}（${{ cors: "接続が許可されていません", error: `エラー ${Net.lastStatus}` }[state] || "接続できません"}）`);
 pill.title = `${this.client().base || ""}\n${Net.message(state, Net.corsLine(this.store.data.backend))}`;
 return true;
+}
+async imageReady() {
+if (this.checkingImage) return false;
+const url = this.client().probeUrl;
+if (!url || this.generator.busy || this.moss.busy) return true;
+this.checkingImage = true;
+try {
+let state = await Net.probe(url);
+if (state === "down") state = await Net.probe(url);
+if (state === "ok") return true;
+const backend = this.store.data.backend;
+this.showSdState(state, this.nextProbe());
+this.status(fmt(USER_SETTINGS.messages.needImageAi, { name: USER_SETTINGS.backends[backend].short, why: Net.message(state, Net.corsLine(backend)) }), true);
+return false;
+} finally {
+this.checkingImage = false;
+}
 }
 async refreshConnection() {
 const ticket = this.nextProbe();
